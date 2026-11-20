@@ -31,3 +31,5 @@ targets:
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
+        # The bundled backend listens on 127.0.0.1 (it inherits this sandbox).
+        com.apple.security.network.server: true

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { authFetch } from "@/lib/api";
+import { API_URL, authFetch } from "@/lib/api";
 import { useTradingMode, useOrderGate } from "@/lib/tradingMode";
 
 interface DiscoveryPick {
@@ -207,7 +207,6 @@ interface DiscoveryResult {
   run_at:    string;
 }
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export default function DiscoverPage() {
   const mode = useTradingMode();

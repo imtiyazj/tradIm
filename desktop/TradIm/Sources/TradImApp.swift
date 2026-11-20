@@ -29,19 +29,23 @@ struct TradImApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// Closing the window keeps the app (and menu bar status) running.
+    /// Closing the window keeps the app, its backends and the menu bar running.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { AppModel.shared.stopAll() }
+    }
 }
 
 struct TradImCommands: Commands {
     @ObservedObject var model: AppModel
 
     var body: some Commands {
-        CommandMenu("Environment") {
-            ForEach(TradingEnv.allCases) { env in
-                Button(env.title) { model.selected = env }
-                    .keyboardShortcut(KeyEquivalent(env.shortcut))
-                    .disabled(model.webURL(for: env) == nil)
+        CommandMenu("Profile") {
+            ForEach(Profile.allCases) { profile in
+                Button(profile.title) { model.selected = profile }
+                    .keyboardShortcut(KeyEquivalent(profile.shortcut))
+                    .disabled(!model.configuredProfiles.contains(profile))
             }
             Divider()
             Toggle("Keep Window on Top", isOn: $model.floatOnTop)
@@ -56,6 +60,7 @@ struct TradImCommands: Commands {
                 .keyboardShortcut("]")
             Button("Dashboard Home") { model.goHome() }
                 .keyboardShortcut("h", modifiers: [.command, .shift])
+            Button("Show Backend Log") { model.showLogs() }
             Divider()
         }
     }

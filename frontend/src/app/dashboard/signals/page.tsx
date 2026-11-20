@@ -1,9 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
-import { api, authFetch, Signal } from "@/lib/api";
+import { api, API_URL, authFetch, Signal } from "@/lib/api";
 import { useTradingMode, useOrderGate } from "@/lib/tradingMode";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 // ── Technicals + Earnings shapes ──────────────────────────────────────────────
 

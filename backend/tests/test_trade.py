@@ -11,9 +11,6 @@ import tempfile
 
 # Must be set before any backend module is imported.
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{tempfile.mkdtemp(prefix='tradim-test-')}/test.db")
-os.environ.pop("CLERK_ISSUER", None)
-os.environ["ALPACA_KEY"] = "test-key"
-os.environ["ALPACA_SECRET"] = "test-secret"
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import uuid
@@ -52,6 +49,9 @@ def orders(monkeypatch):
         sent.append(json)
         return _Resp({"id": str(uuid.uuid4()), "status": "accepted"})
 
+    monkeypatch.setattr(main, "ALPACA_KEY", "test-key")
+    monkeypatch.setattr(main, "ALPACA_SECRET", "test-secret")
+    monkeypatch.setattr(main, "IS_PAPER", True)
     monkeypatch.setattr(main.requests, "post", fake_post)
     monkeypatch.setattr(main, "_fetch_alpaca_price", lambda symbol: 100.0)
     monkeypatch.setattr(main, "_poll_order_fill", lambda order_id: None)
@@ -63,7 +63,7 @@ def orders(monkeypatch):
 
 
 def _trade(**body):
-    return TestClient(main.app).post("/api/trade", json={"symbol": "AAPL", "qty": 3, **body})
+    return TestClient(main.app, base_url="http://127.0.0.1").post("/api/trade", json={"symbol": "AAPL", "qty": 3, **body})
 
 
 def test_bracket_legs_are_good_till_cancelled(orders):

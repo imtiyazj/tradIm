@@ -44,9 +44,9 @@ ALPACA_BASE_URL  = os.environ.get("ALPACA_BASE_URL", "https://paper-api.alpaca.m
 TELEGRAM_TOKEN   = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 
-# Railway injects RAILWAY_ENVIRONMENT_NAME (production / staging); override with TELEGRAM_PREFIX.
-_ENV_LABELS = {"production": "PROD", "staging": "STAGING"}
-_ENV_NAME = os.environ.get("RAILWAY_ENVIRONMENT_NAME", "local")
+# The Mac app sets TRADIM_PROFILE (paper / live); override with TELEGRAM_PREFIX.
+_ENV_LABELS = {"paper": "PAPER", "live": "LIVE"}
+_ENV_NAME = os.environ.get("TRADIM_PROFILE", "local")
 TELEGRAM_PREFIX = os.environ.get(
     "TELEGRAM_PREFIX",
     f"[{_ENV_LABELS.get(_ENV_NAME, _ENV_NAME.upper())}]",
@@ -773,102 +773,42 @@ def purification_sync_job():
 
 # ── Scheduler setup ───────────────────────────────────────────────────────────
 
-def create_scheduler() -> BlockingScheduler:
-    scheduler = BlockingScheduler(timezone="America/New_York")
+# (job, cron fields, id, name, misfire grace in seconds). Every job runs at
+# most once per firing (coalesce); the grace period is how late a run may
+# still start after the Mac slept through its time — past it the run is
+# skipped until the next firing.
+_HOUR = 3600
+JOBS = [
+    (morning_job,              dict(day_of_week="mon-fri", hour=8,  minute=0),
+     "morning_job",            "Daily morning analysis",        6 * _HOUR),
+    (weekly_refresh_halal_cache, dict(day_of_week="sun", hour=6, minute=0),
+     "halal_cache_refresh",    "Weekly halal cache refresh",    3 * 24 * _HOUR),
+    (reconcile_trade_fills,    dict(day_of_week="mon-fri", hour=16, minute=45),
+     "trade_reconcile",        "Reconcile trade fills",         16 * _HOUR),
+    (signal_performance_job,   dict(day_of_week="mon-fri", hour=17, minute=30),
+     "signal_performance",     "Signal forward-return update",  16 * _HOUR),
+    # No-op once the quarter is reviewed; days 2–7 are retries.
+    (quarterly_compliance_job, dict(month="3,6,9,12", day="1-7", hour=7, minute=0),
+     "quarterly_compliance",   "Quarterly compliance review",   24 * _HOUR),
+    (purification_sync_job,    dict(day_of_week="sat", hour=7, minute=0),
+     "purification_sync",      "Purification dividend sync",    3 * 24 * _HOUR),
+]
 
-    # Daily morning job — weekdays at 08:00 ET
-    scheduler.add_job(
-        morning_job,
-        trigger=CronTrigger(
-            day_of_week="mon-fri",
-            hour=8,
-            minute=0,
-            timezone="America/New_York",
-        ),
-        id="morning_job",
-        name="Daily morning analysis",
-        max_instances=1,
-        coalesce=True,
-        misfire_grace_time=300,   # 5 min grace if container was sleeping
-    )
 
-    # Weekly halal cache refresh — Sundays at 06:00 ET
-    scheduler.add_job(
-        weekly_refresh_halal_cache,
-        trigger=CronTrigger(
-            day_of_week="sun",
-            hour=6,
-            minute=0,
-            timezone="America/New_York",
-        ),
-        id="halal_cache_refresh",
-        name="Weekly halal cache refresh",
-        max_instances=1,
-        coalesce=True,
-    )
-
-    # Trade fill reconcile — weekdays at 16:45 ET (after the close)
-    scheduler.add_job(
-        reconcile_trade_fills,
-        trigger=CronTrigger(
-            day_of_week="mon-fri",
-            hour=16,
-            minute=45,
-            timezone="America/New_York",
-        ),
-        id="trade_reconcile",
-        name="Reconcile trade fills",
-        max_instances=1,
-        coalesce=True,
-    )
-
-    # Signal performance update — weekdays at 17:30 ET
-    scheduler.add_job(
-        signal_performance_job,
-        trigger=CronTrigger(
-            day_of_week="mon-fri",
-            hour=17,
-            minute=30,
-            timezone="America/New_York",
-        ),
-        id="signal_performance",
-        name="Signal forward-return update",
-        max_instances=1,
-        coalesce=True,
-    )
-
-    # Quarterly compliance review — 07:00 ET on the 1st–7th of Mar/Jun/Sep/Dec.
-    # The job is a no-op once the quarter has been reviewed; days 2–7 are retries.
-    scheduler.add_job(
-        quarterly_compliance_job,
-        trigger=CronTrigger(
-            month="3,6,9,12",
-            day="1-7",
-            hour=7,
-            minute=0,
-            timezone="America/New_York",
-        ),
-        id="quarterly_compliance",
-        name="Quarterly compliance review",
-        max_instances=1,
-        coalesce=True,
-    )
-
-    # Purification ledger sync — Saturdays at 07:00 ET
-    scheduler.add_job(
-        purification_sync_job,
-        trigger=CronTrigger(
-            day_of_week="sat",
-            hour=7,
-            minute=0,
-            timezone="America/New_York",
-        ),
-        id="purification_sync",
-        name="Purification dividend sync",
-        max_instances=1,
-        coalesce=True,
-    )
-
+def create_scheduler(scheduler_cls=BlockingScheduler):
+    """All cron jobs on a new scheduler (not started). The API runs them in a
+    BackgroundScheduler; this module's __main__ uses a BlockingScheduler."""
+    scheduler = scheduler_cls(timezone="America/New_York")
+    for func, cron, job_id, name, grace in JOBS:
+        scheduler.add_job(
+            func,
+            trigger=CronTrigger(timezone="America/New_York", **cron),
+            id=job_id,
+            name=name,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=grace,
+        )
     return scheduler
 
 

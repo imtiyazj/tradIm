@@ -20,11 +20,11 @@ struct MenuBarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if model.configuredEnvs.isEmpty {
-                Text("No dashboards configured yet.").foregroundStyle(.secondary)
+            if model.configuredProfiles.isEmpty {
+                Text("Add your Alpaca keys in Settings to start.").foregroundStyle(.secondary)
             }
-            ForEach(model.configuredEnvs) { env in
-                Button { open(env) } label: { EnvRow(env: env, status: model.status[env] ?? EnvStatus()) }
+            ForEach(model.configuredProfiles) { profile in
+                Button { open(profile) } label: { ProfileRow(profile: profile, status: model.status[profile] ?? EnvStatus()) }
                     .buttonStyle(.plain)
             }
             Divider()
@@ -40,22 +40,22 @@ struct MenuBarView: View {
         .onAppear(perform: model.refreshAll)
     }
 
-    private func open(_ env: TradingEnv) {
-        model.selected = env
+    private func open(_ profile: Profile) {
+        model.selected = profile
         openWindow(id: "main")
         NSApp.activate(ignoringOtherApps: true)
     }
 }
 
-private struct EnvRow: View {
-    let env: TradingEnv
+private struct ProfileRow: View {
+    let profile: Profile
     let status: EnvStatus
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(env.title).font(.headline)
+                    Text(profile.title).font(.headline)
                     ModeBadge(status: status)
                 }
                 Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -76,7 +76,6 @@ private struct EnvRow: View {
 
     private var detail: String {
         if let error = status.error { return error }
-        if status.isLive != nil && status.equity == nil { return "Sign in to see the account" }
         guard let updated = status.updated else { return "Checking…" }
         return "Updated \(updated.formatted(date: .omitted, time: .shortened))"
     }

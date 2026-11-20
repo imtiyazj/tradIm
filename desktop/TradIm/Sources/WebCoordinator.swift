@@ -4,19 +4,35 @@ import WebKit
 /// Navigation + UI delegate for one environment's web view.
 @MainActor
 final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-    let env: TradingEnv
+    let profile: Profile
+    private let origin: URL
     private weak var model: AppModel?
 
-    init(env: TradingEnv, model: AppModel) {
-        self.env = env
+    init(profile: Profile, origin: URL, model: AppModel) {
+        self.profile = profile
+        self.origin = origin
         self.model = model
     }
 
     // MARK: Navigation
 
+    /// The web view only ever shows this profile's local backend. Anything
+    /// else opens in the default browser, so no other site's page runs where
+    /// the API token is.
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let url = navigationAction.request.url else { return .cancel }
+        if url.scheme == "about" || (url.host == origin.host && url.port == origin.port && url.scheme == origin.scheme) {
+            return .allow
+        }
+        if navigationAction.targetFrame?.isMainFrame ?? true, ["http", "https", "mailto"].contains(url.scheme ?? "") {
+            NSWorkspace.shared.open(url)
+        }
+        return .cancel
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        model?.setLoadError(nil, for: env)
-        model?.refresh(env)  // signing in makes the account snapshot available
+        model?.setLoadError(nil, for: profile)
+        model?.refresh(profile)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -36,7 +52,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         // Cancelled = superseded by another navigation (e.g. auth redirects).
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
         if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 { return }  // frame load interrupted
-        model?.setLoadError(error.localizedDescription, for: env)
+        model?.setLoadError(error.localizedDescription, for: profile)
     }
 
     // MARK: Windows and links

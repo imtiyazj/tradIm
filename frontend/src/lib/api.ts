@@ -1,20 +1,20 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+// Same origin in the Mac app (the backend serves this dashboard), so the
+// default is "". For `npm run dev`, NEXT_PUBLIC_API_URL points at the backend.
+export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "";
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
-// The dashboard layout registers Clerk's getToken() here so every API call
-// carries a verified session token. Registered during render (not in an
-// effect) so child components' data fetches already have it.
+// The Mac app injects its per-launch token into the page before any script
+// runs; the backend rejects /api calls without it. Absent in `npm run dev`
+// against a backend started without TRADIM_LOCAL_TOKEN.
 
-let getAuthToken: (() => Promise<string | null>) | null = null;
-
-export function setAuthTokenGetter(fn: () => Promise<string | null>) {
-  getAuthToken = fn;
+declare global {
+  interface Window { __TRADIM_TOKEN__?: string }
 }
 
-/** fetch() wrapper that attaches the Clerk bearer token. Use for any direct
+/** fetch() wrapper that attaches the local API token. Use for any direct
  *  calls that don't go through the typed `api` client below. */
 export async function authFetch(input: string, options?: RequestInit): Promise<Response> {
-  const token = getAuthToken ? await getAuthToken().catch(() => null) : null;
+  const token = typeof window !== "undefined" ? window.__TRADIM_TOKEN__ : undefined;
   return fetch(input, {
     ...options,
     headers: {
@@ -54,13 +54,6 @@ export interface PurificationSummary { paper: boolean; total_dividends: number; 
 
 export const api = {
   health: () => apiFetch<HealthResponse>("/health"),
-  auth: {
-    sync: (clerkId: string, email: string) =>
-      apiFetch<{ id: string; email: string; created: boolean }>("/api/auth/sync", {
-        method: "POST",
-        body: JSON.stringify({ clerk_id: clerkId, email }),
-      }),
-  },
   watchlist: {
     list: () => apiFetch<WatchlistItem[]>("/api/watchlist"),
     add: (symbol: string, notes?: string) => apiFetch<WatchlistItem>("/api/watchlist", { method: "POST", body: JSON.stringify({ symbol, notes }) }),

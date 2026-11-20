@@ -16,7 +16,6 @@ from decimal import Decimal
 # Must be set before any backend module is imported.
 _TMP = tempfile.mkdtemp(prefix="tradim-test-")
 os.environ["DATABASE_URL"] = f"sqlite:///{_TMP}/test.db"
-os.environ.pop("CLERK_ISSUER", None)
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -357,7 +356,7 @@ def test_weekly_purification_job_only_messages_on_new_dividends(db, user, screen
 def client(db):
     from fastapi.testclient import TestClient
     import main
-    return TestClient(main.app)      # no context manager: lifespan/scheduler not started
+    return TestClient(main.app, base_url="http://127.0.0.1")      # no context manager: lifespan/scheduler not started
 
 
 def test_api_endpoints(db, user, screens, client, monkeypatch):

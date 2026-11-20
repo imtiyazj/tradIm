@@ -9,15 +9,26 @@ struct MainView: View {
 
     var body: some View {
         Group {
-            if model.configuredEnvs.isEmpty {
+            if model.configuredProfiles.isEmpty {
                 SetupView()
             } else {
                 VStack(spacing: 0) {
                     if status.isLive == true { LiveBanner(tradingEnabled: status.liveTradingEnabled) }
                     ZStack {
                         WebContainer(model: model)
-                        if let error = model.loadErrors[model.selected] {
-                            LoadErrorView(message: error, retry: model.reload)
+                        switch model.backendStates[model.selected] {
+                        case .failed(let message):
+                            LoadErrorView(title: "The \(model.selected.title.lowercased()) backend isn't running",
+                                          message: message, retry: model.reload, showLog: model.showLogs)
+                        case .starting, .stopped, .none:
+                            ProgressView("Starting \(model.selected.title.lowercased()) backend…")
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(.background)
+                        case .running:
+                            if let error = model.loadErrors[model.selected] {
+                                LoadErrorView(title: "Couldn't load the dashboard",
+                                              message: error, retry: model.reload, showLog: model.showLogs)
+                            }
                         }
                     }
                 }
@@ -25,7 +36,7 @@ struct MainView: View {
         }
         .frame(minWidth: 900, minHeight: 600)
         .navigationTitle("tradIm")
-        .navigationSubtitle(model.configuredEnvs.isEmpty ? "" : "\(model.selected.title) · \(status.modeLabel)")
+        .navigationSubtitle(model.configuredProfiles.isEmpty ? "" : "\(model.selected.title) · \(status.modeLabel)")
         .background(WindowLevel(floating: model.floatOnTop))
         .toolbar { toolbar }
     }
@@ -37,18 +48,18 @@ struct MainView: View {
             Button(action: model.goForward) { Label("Forward", systemImage: "chevron.right") }
         }
         ToolbarItem(placement: .principal) {
-            if model.configuredEnvs.count > 1 {
-                Picker("Environment", selection: $model.selected) {
-                    ForEach(model.configuredEnvs) { env in
-                        Text(env.title).tag(env)
+            if model.configuredProfiles.count > 1 {
+                Picker("Profile", selection: $model.selected) {
+                    ForEach(model.configuredProfiles) { profile in
+                        Text(profile.title).tag(profile)
                     }
                 }
                 .pickerStyle(.segmented)
-                .help("⌘1 Staging · ⌘2 Production")
+                .help("⌘1 Paper · ⌘2 Live")
             }
         }
         ToolbarItemGroup(placement: .primaryAction) {
-            if !model.configuredEnvs.isEmpty {
+            if !model.configuredProfiles.isEmpty {
                 HStack(spacing: 8) {
                     if let equity = status.equity {
                         Text(Fmt.money(equity)).monospacedDigit()
@@ -108,7 +119,7 @@ private struct LiveBanner: View {
             Image(systemName: "exclamationmark.triangle.fill")
             Text(tradingEnabled
                  ? "LIVE TRADING: orders use real money"
-                 : "LIVE ACCOUNT: order placement is disabled on the server")
+                 : "LIVE ACCOUNT: real-money orders are off (Settings)")
                 .fontWeight(.semibold)
         }
         .font(.callout)
@@ -120,15 +131,20 @@ private struct LiveBanner: View {
 }
 
 private struct LoadErrorView: View {
+    let title: String
     let message: String
     let retry: () -> Void
+    let showLog: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
-            Image(systemName: "wifi.exclamationmark").font(.largeTitle).foregroundStyle(.secondary)
-            Text("Couldn't load the dashboard").font(.headline)
+            Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.secondary)
+            Text(title).font(.headline)
             Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button("Try Again", action: retry).keyboardShortcut(.defaultAction)
+            HStack {
+                Button("Show Log", action: showLog)
+                Button("Try Again", action: retry).keyboardShortcut(.defaultAction)
+            }
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -136,23 +152,23 @@ private struct LoadErrorView: View {
     }
 }
 
-/// Hosts every environment's web view at once and shows only the selected
-/// one, so switching is instant and neither page reloads.
+/// Hosts every profile's web view at once and shows only the selected one,
+/// so switching is instant and neither page reloads.
 private struct WebContainer: NSViewRepresentable {
     @ObservedObject var model: AppModel
 
     func makeNSView(context: Context) -> NSView { NSView() }
 
     func updateNSView(_ container: NSView, context: Context) {
-        for env in TradingEnv.allCases {
-            guard let webView = model.webView(for: env) else { continue }
+        for profile in Profile.allCases {
+            guard let webView = model.webView(for: profile) else { continue }
             if webView.superview !== container {
                 webView.removeFromSuperview()
                 webView.frame = container.bounds
                 webView.autoresizingMask = [.width, .height]
                 container.addSubview(webView)
             }
-            let hidden = env != model.selected
+            let hidden = profile != model.selected
             if webView.isHidden != hidden {
                 webView.isHidden = hidden
                 if !hidden { container.window?.makeFirstResponder(webView) }

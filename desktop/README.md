@@ -1,28 +1,43 @@
 # tradIm for macOS
 
-A native Mac app that hosts the Railway dashboards for both environments, so
-every web feature works the same here.
+The whole of tradIm in one app: it runs the Python backend (with its
+scheduler and SQLite database) as a child process per profile, serves the
+dashboard from it, and shows it in a native window.
 
-- **Staging / Production switcher** (⌘1 / ⌘2). Each environment keeps its own
-  sign-in and page state, and switching is instant.
-- **PAPER / LIVE badge** read from the backend's `/health`. A red banner shows
-  whenever the account in view is live.
-- **Always available:** closing the window keeps tradIm running in the menu
-  bar, with equity and day change for each environment. Optional *keep on
+- **Paper and Live profiles** (⌘1 / ⌘2), each with its own Alpaca keys,
+  backend, database and web session. Switching is instant.
+- **Keys in the Keychain**, entered in Settings. They're handed to the backend
+  as environment variables and never written to disk.
+- **Local only:** each backend listens on 127.0.0.1 (47311 paper, 47312 live)
+  and needs a random per-launch token, which only the app's web view gets. Both
+  run inside the app sandbox.
+- **Always available:** closing the window keeps tradIm, its scheduled jobs
+  and the menu bar status (equity + day change) running. Optional *keep on
   top* (⌥⌘T) and *open at login*.
+- **PAPER / LIVE badge** from the backend's `/health`; a red banner whenever
+  the account in view is live.
 
 ## Build and install
 
-Requires Xcode and `brew install xcodegen`.
+Requires Xcode, `brew install xcodegen python@3.13`, and Node.
 
 ```bash
-./desktop/build.sh            # builds Release, installs to /Applications, launches
-./desktop/build.sh --no-install
+./desktop/build.sh               # everything, installs to /Applications, launches
+./desktop/build.sh --no-install  # build only
+./desktop/build.sh --app-only    # reuse the last backend/dashboard build
 ```
 
-On first launch, paste each environment's **frontend** Railway URL. The
-backend URL is found automatically from the dashboard's `tradim-api-url` meta
-tag, so the frontend needs a deploy that includes that tag. Until then, enter
-the backend URL by hand in Settings.
+`build-backend.sh` freezes the backend with PyInstaller and exports the
+dashboard into `build/payload/`; `build.sh` builds the Swift app, copies the
+payload into `Contents/Resources/`, and signs everything ad hoc for this Mac.
+The app isn't notarized.
 
-The app is ad-hoc signed for this Mac only and isn't notarized.
+Each rebuild changes the ad-hoc signature, so macOS asks once whether the new
+build may read tradIm's Keychain items. Choose *Always Allow*.
+
+## Where things are
+
+Inside the app's sandbox container (`~/Library/Containers/com.imtiyaz.tradim/Data/`):
+
+- `Library/Application Support/tradIm/<profile>/tradim.db`: the databases (Settings → Show Data Folder)
+- `Library/Logs/tradIm/<profile>.log`: backend logs (Settings → Show Backend Log)

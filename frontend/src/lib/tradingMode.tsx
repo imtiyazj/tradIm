@@ -8,7 +8,7 @@ import { api, HealthResponse } from "@/lib/api";
 export interface TradingMode {
   loaded:      boolean;
   isLive:      boolean;
-  /** False when the backend is live but LIVE_TRADING_ENABLED isn't set. */
+  /** False when the account is live but real-money orders are off in Settings. */
   canTrade:    boolean;
   environment: string;
   /** "Paper" | "LIVE" — for button and toast text. */
@@ -62,8 +62,8 @@ export function useOrderGate(mode: TradingMode, total: number) {
 
   const notice = !mode.loaded ? null : !mode.canTrade ? (
     <div style={liveBox}>
-      Live trading is disabled on the server. Set <code>LIVE_TRADING_ENABLED=true</code> on
-      the production backend to place real-money orders.
+      Real-money orders are turned off. To place them, turn on
+      <strong> Allow real-money orders</strong> in tradIm Settings.
     </div>
   ) : mode.isLive ? (
     <label style={{ ...liveBox, display: "flex", gap: 8, alignItems: "flex-start", cursor: "pointer" }}>

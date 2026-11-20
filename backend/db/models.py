@@ -329,6 +329,25 @@ class PurificationEntry(Base):
 # ── Database engine helpers ───────────────────────────────────────────────────
 
 def get_engine():
+    if DATABASE_URL.startswith("sqlite"):
+        # The API's request threads and the scheduler's threads share one file:
+        # WAL lets reads continue during a write, and the timeout makes a
+        # second writer wait instead of failing with "database is locked".
+        engine = create_engine(
+            DATABASE_URL,
+            connect_args={"check_same_thread": False, "timeout": 30},
+            echo=False,
+        )
+
+        @event.listens_for(engine, "connect")
+        def _sqlite_pragmas(dbapi_conn, _record):
+            cursor = dbapi_conn.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        return engine
+
     return create_engine(
         DATABASE_URL,
         pool_size=5,

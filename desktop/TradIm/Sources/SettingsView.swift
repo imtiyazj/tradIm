@@ -5,104 +5,122 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            EnvURLFields()
+            KeysForm()
             Section("Window") {
                 Toggle("Keep window on top of other apps", isOn: $model.floatOnTop)
                 Toggle("Open tradIm when I log in", isOn: $model.launchAtLogin)
-                Text("Closing the window keeps tradIm running in the menu bar. Quit from the menu bar icon or with ⌘Q.")
+                Text("Closing the window keeps tradIm and its scheduled jobs running in the menu bar. Jobs only run while the Mac is awake; missed ones run when it wakes.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Data") {
+                HStack {
+                    Button("Show Data Folder", action: model.showData)
+                    Button("Show Backend Log", action: model.showLogs)
+                }
+                Text("Each profile keeps its own database on this Mac. Back it up with Time Machine.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520)
+        .frame(width: 540)
+        .frame(minHeight: 600)
     }
 }
 
-/// First-run screen shown until at least one dashboard URL is set.
+/// First-run screen shown until a profile has Alpaca keys.
 struct SetupView: View {
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "chart.line.uptrend.xyaxis")
-                .font(.system(size: 44))
-                .foregroundStyle(.green)
-            Text("Connect tradIm to your dashboards").font(.title2.weight(.semibold))
-            Text("Paste the Railway URL of the frontend service for each environment. You can add the other one later in Settings.")
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 440)
-            Form { EnvURLFields() }
-                .formStyle(.grouped)
-                .frame(width: 520)
-                .fixedSize(horizontal: false, vertical: true)
+        ScrollView {
+            VStack(spacing: 16) {
+                Image(systemName: "chart.line.uptrend.xyaxis")
+                    .font(.system(size: 44))
+                    .foregroundStyle(.green)
+                Text("Set up tradIm").font(.title2.weight(.semibold))
+                Text("Everything runs on this Mac. Keys are stored in your Keychain and only sent to the services they belong to. Start with paper keys; you can add live keys later in Settings.")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 460)
+                Form { KeysForm() }
+                    .formStyle(.grouped)
+                    .frame(width: 540)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(40)
+            .frame(maxWidth: .infinity)
         }
-        .padding(40)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
-private struct EnvURLFields: View {
+private struct KeysForm: View {
     @EnvironmentObject private var model: AppModel
-    @State private var web: [TradingEnv: String] = [:]
-    @State private var api: [TradingEnv: String] = [:]
+    @State private var values: [String: String] = [:]
     @State private var saved = false
+    @State private var failed = false
 
     var body: some View {
-        ForEach(TradingEnv.allCases) { env in
-            Section {
-                TextField("Dashboard URL", text: binding($web, env),
-                          prompt: Text("https://your-frontend.up.railway.app"))
-                TextField("Backend URL (optional)", text: binding($api, env),
-                          prompt: Text("Found automatically from the dashboard"))
-            } header: {
-                Text(env == .staging ? "Staging · paper money" : "Production · real money")
+        Section {
+            TextField("API key ID", text: binding(AlpacaSecret.key.account(.paper)))
+            SecureField("Secret key", text: binding(AlpacaSecret.secret.account(.paper)))
+        } header: {
+            Text("Paper trading")
+        } footer: {
+            Text("From the Paper account at app.alpaca.markets → API Keys.")
+        }
+
+        Section {
+            TextField("API key ID", text: binding(AlpacaSecret.key.account(.live)))
+            SecureField("Secret key", text: binding(AlpacaSecret.secret.account(.live)))
+            Toggle("Allow real-money orders", isOn: $model.liveOrdersAllowed)
+                .disabled(!model.configuredProfiles.contains(.live))
+        } header: {
+            Text("Live trading · real money")
+        } footer: {
+            Text("Live keys come from your Live account and differ from paper keys. With live keys saved you can see the account; orders stay blocked until real-money orders are allowed.")
+        }
+
+        Section("Research and alerts") {
+            ForEach(SharedSecret.allCases) { secret in
+                if secret.isSecret {
+                    SecureField(secret.label, text: binding(secret.rawValue))
+                } else {
+                    TextField(secret.label, text: binding(secret.rawValue))
+                }
             }
         }
+
         Section {
             HStack {
-                if saved { Text("Saved").foregroundStyle(.secondary) }
+                if saved { Text("Saved to Keychain").foregroundStyle(.secondary) }
+                if failed { Text("Couldn't save to Keychain").foregroundStyle(.red) }
                 Spacer()
                 Button("Save", action: save)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!isValid)
-            }
-        } footer: {
-            if !isValid {
-                Text("Enter a full URL, e.g. https://halal-trader.up.railway.app").foregroundStyle(.red)
             }
         }
         .onAppear(perform: load)
     }
 
-    private var isValid: Bool {
-        TradingEnv.allCases.allSatisfy { env in
-            let w = web[env, default: ""], a = api[env, default: ""]
-            return (w.isEmpty || AppModel.normalizedURL(w) != nil)
-                && (a.isEmpty || AppModel.normalizedURL(a) != nil)
-        }
+    private var accounts: [String] {
+        Profile.allCases.flatMap { profile in AlpacaSecret.allCases.map { $0.account(profile) } }
+            + SharedSecret.allCases.map(\.rawValue)
     }
 
     private func load() {
-        for env in TradingEnv.allCases {
-            web[env] = model.webURLString(for: env)
-            api[env] = model.apiURLOverride(for: env)
-        }
+        for account in accounts { values[account] = Keychain.get(account) ?? "" }
     }
 
     private func save() {
-        for env in TradingEnv.allCases {
-            model.setURLs(for: env, web: web[env, default: ""], api: api[env, default: ""])
-        }
-        if model.webURL(for: model.selected) == nil, let first = model.configuredEnvs.first {
-            model.selected = first
-        }
-        saved = true
+        failed = !accounts.allSatisfy { Keychain.set(values[$0, default: ""], for: $0) }
+        saved = !failed
+        model.reloadConfiguration(restartRunning: true)
     }
 
-    private func binding(_ dict: Binding<[TradingEnv: String]>, _ env: TradingEnv) -> Binding<String> {
+    private func binding(_ account: String) -> Binding<String> {
         Binding(
-            get: { dict.wrappedValue[env, default: ""] },
-            set: { dict.wrappedValue[env] = $0; saved = false }
+            get: { values[account, default: ""] },
+            set: { values[account] = $0; saved = false }
         )
     }
 }
