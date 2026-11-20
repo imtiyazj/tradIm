@@ -45,6 +45,11 @@ logger = logging.getLogger(__name__)
 ALPACA_KEY      = os.environ.get("ALPACA_KEY", "")
 ALPACA_SECRET   = os.environ.get("ALPACA_SECRET", "")
 ALPACA_BASE_URL = os.environ.get("ALPACA_BASE_URL", "https://paper-api.alpaca.markets")
+IS_PAPER        = "paper" in ALPACA_BASE_URL
+# Real-money orders are refused unless this is explicitly "true" — pointing
+# ALPACA_BASE_URL at the live API alone only enables viewing the live account.
+LIVE_TRADING_ENABLED = os.environ.get("LIVE_TRADING_ENABLED", "").lower() == "true"
+RAILWAY_ENV     = os.environ.get("RAILWAY_ENVIRONMENT_NAME", "local")
 
 ALLOWED_ORIGINS = os.environ.get(
     "ALLOWED_ORIGINS",
@@ -197,6 +202,8 @@ class HealthResponse(BaseModel):
     status: str
     timestamp: str
     alpaca_mode: str
+    environment: str
+    live_trading_enabled: bool
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────
@@ -206,7 +213,9 @@ def health_check():
     return {
         "status":      "ok",
         "timestamp":   datetime.now(timezone.utc).isoformat(),
-        "alpaca_mode": "paper" if "paper" in ALPACA_BASE_URL else "live",
+        "alpaca_mode": "paper" if IS_PAPER else "live",
+        "environment": RAILWAY_ENV,
+        "live_trading_enabled": IS_PAPER or LIVE_TRADING_ENABLED,
     }
 
 
@@ -581,7 +590,8 @@ def get_account():
             "cash":            float(acct.get("cash", 0)),
             "buying_power":    float(acct.get("buying_power", 0)),
             "equity":          float(acct.get("equity", 0)),
-            "paper":           "paper" in ALPACA_BASE_URL,
+            "last_equity":     float(acct.get("last_equity", 0)),
+            "paper":           IS_PAPER,
         }
     except requests.HTTPError as e:
         detail = e.response.text if e.response else str(e)
@@ -687,6 +697,12 @@ def place_trade(req: TradeRequest, db: Session = Depends(get_db)):
     """
     if not ALPACA_KEY or not ALPACA_SECRET:
         raise HTTPException(status_code=503, detail="Alpaca credentials not configured")
+    if not IS_PAPER and not LIVE_TRADING_ENABLED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Live trading is disabled. Set LIVE_TRADING_ENABLED=true on the "
+                   "backend to place real-money orders.",
+        )
 
     qty           = req.qty
     current_price = 0.0
@@ -792,7 +808,9 @@ def place_trade(req: TradeRequest, db: Session = Depends(get_db)):
                 "qty":           str(qty),
                 "side":          "buy",
                 "type":          "market",
-                "time_in_force": "day",
+                # The stop-loss / take-profit legs inherit this. "day" would
+                # cancel them at the close, leaving the position unprotected.
+                "time_in_force": "gtc",
                 "order_class":   "bracket",
                 "stop_loss":     {"stop_price": str(sl_price)},
                 "take_profit":   {"limit_price": str(tp_price)},
