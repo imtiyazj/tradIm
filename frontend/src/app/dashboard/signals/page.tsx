@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api, authFetch, Signal } from "@/lib/api";
+import { useTradingMode, useOrderGate } from "@/lib/tradingMode";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -49,6 +50,8 @@ function ExecuteModal({ signal, onClose, showToast }: ExecuteModalProps) {
   const [placing, setPlacing]     = useState(false);
 
   const confidence = signal.confidence ?? 0;
+  const mode = useTradingMode();
+  const gate = useOrderGate(mode, sizeInfo ? sizeInfo.shares * sizeInfo.price : 0);
 
   useEffect(() => {
     if (confidence < 0.65) {
@@ -69,7 +72,7 @@ function ExecuteModal({ signal, onClose, showToast }: ExecuteModalProps) {
   }, [signal.symbol, confidence]);
 
   const execute = async () => {
-    if (!sizeInfo) return;
+    if (!sizeInfo || !gate.allowed) return;
     setPlacing(true);
     try {
       const res = await authFetch(`${API_URL}/api/trade`, {
@@ -87,7 +90,7 @@ function ExecuteModal({ signal, onClose, showToast }: ExecuteModalProps) {
       const data = await res.json();
       if (!res.ok) { showToast(data.detail || "Order failed"); return; }
       showToast(
-        `✓ Paper BUY ${sizeInfo.shares} ${signal.symbol} @ $${sizeInfo.price.toFixed(2)} — order ${data.order_id?.slice(0, 8)}…`
+        `✓ ${mode.label} BUY ${sizeInfo.shares} ${signal.symbol} @ $${sizeInfo.price.toFixed(2)} — order ${data.order_id?.slice(0, 8)}…`
       );
       onClose();
     } catch {
@@ -166,8 +169,9 @@ function ExecuteModal({ signal, onClose, showToast }: ExecuteModalProps) {
 
         {/* Footer note */}
         <div style={{ fontSize: 11, color: "var(--text3)", marginTop: 16, lineHeight: 1.5 }}>
-          This places a bracket order on Alpaca paper trading.
+          This places a bracket order on Alpaca {mode.isLive ? "live trading (real money)" : "paper trading"}.
         </div>
+        <div style={{ marginTop: 12 }}>{gate.notice}</div>
 
         {/* Actions */}
         <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
@@ -178,9 +182,9 @@ function ExecuteModal({ signal, onClose, showToast }: ExecuteModalProps) {
             className="btn btn-primary"
             style={{ flex: 1 }}
             onClick={execute}
-            disabled={placing || loadingSize || !!sizeErr || !sizeInfo}
+            disabled={placing || loadingSize || !!sizeErr || !sizeInfo || !gate.allowed}
           >
-            {placing ? "Placing…" : "Execute (Paper)"}
+            {placing ? "Placing…" : `Execute (${mode.label})`}
           </button>
         </div>
       </div>

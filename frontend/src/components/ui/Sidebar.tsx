@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { UserButton } from "@clerk/nextjs";
+import { TradingModeBadge } from "@/lib/tradingMode";
 
 const NAV = [
   { href: "/dashboard",            label: "Overview",   icon: "◈" },
@@ -23,6 +24,7 @@ export default function Sidebar() {
       <div className="nav-logo">
         <div className="nav-logo-text">◆ HALAL TRADER</div>
         <div className="nav-logo-sub">Shariah-compliant research</div>
+        <div style={{ marginTop: 8 }}><TradingModeBadge /></div>
       </div>
 
       {/* Nav */}

@@ -24,7 +24,8 @@ FastAPI backend + Next.js dashboard, deployed on Railway.
 | `CLERK_ISSUER` | **yes in prod** | Clerk Frontend API URL (e.g. `https://your-app.clerk.accounts.dev`). **If unset, API auth is DISABLED** — dev only; the server logs a CRITICAL warning |
 | `ANTHROPIC_API_KEY` | yes | Claude analysis |
 | `ALPACA_KEY` / `ALPACA_SECRET` | yes | Trading + market data |
-| `ALPACA_BASE_URL` | no | Defaults to paper (`https://paper-api.alpaca.markets`) |
+| `ALPACA_BASE_URL` | no | Defaults to paper (`https://paper-api.alpaca.markets`); live is `https://api.alpaca.markets` |
+| `LIVE_TRADING_ENABLED` | live only | Must be `true` for orders to go through when `ALPACA_BASE_URL` is live; otherwise the live account is view-only |
 | `ZOYA_API_KEY` | yes | Shariah screening |
 | `FINNHUB_API_KEY` | yes | News + ratio fallback |
 | `ALLOWED_ORIGINS` | prod | Comma-separated CORS origins (frontend URL) |
@@ -48,6 +49,11 @@ FastAPI backend + Next.js dashboard, deployed on Railway.
 | Sun 06:00 | Halal cache refresh |
 | Sat 07:00 | Purification sync — new Alpaca dividends into the ledger |
 | 07:00, 1st–7th of Mar/Jun/Sep/Dec | Quarterly compliance review (runs once per quarter; later days are retries) |
+
+## Desktop app and going live
+
+- **macOS app:** `desktop/`. See [desktop/README.md](desktop/README.md).
+- **Production with real money:** [docs/PRODUCTION.md](docs/PRODUCTION.md).
 
 ## Local development
 

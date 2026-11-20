@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { authFetch } from "@/lib/api";
+import { useTradingMode, useOrderGate } from "@/lib/tradingMode";
 
 interface DiscoveryPick {
   symbol:           string;
@@ -44,6 +45,8 @@ function TradeModal({ symbol, price, side, confidence, onClose, showToast }: Tra
   const total    = (parseFloat(qty) || 0) * price;
   const isBuy    = side === "buy";
   const useBracket = isBuy;
+  const mode     = useTradingMode();
+  const gate     = useOrderGate(mode, total);
 
   // Prefill qty from /api/trade/size when opening for a buy with confidence
   useEffect(() => {
@@ -64,6 +67,7 @@ function TradeModal({ symbol, price, side, confidence, onClose, showToast }: Tra
   const submit = async () => {
     const parsedQty = parseFloat(qty);
     if (!parsedQty || parsedQty <= 0) { showToast("Enter a valid quantity"); return; }
+    if (!gate.allowed) return;
     setLoading(true);
     try {
       const res = await authFetch(`${API_URL}/api/trade`, {
@@ -80,7 +84,7 @@ function TradeModal({ symbol, price, side, confidence, onClose, showToast }: Tra
       });
       const data = await res.json();
       if (!res.ok) { showToast(data.detail || "Order failed"); return; }
-      showToast(`✓ Paper ${side.toUpperCase()} ${parsedQty} ${symbol} submitted (order ${data.order_id?.slice(0, 8)}…)`);
+      showToast(`✓ ${mode.label} ${side.toUpperCase()} ${parsedQty} ${symbol} submitted (order ${data.order_id?.slice(0, 8)}…)`);
       onClose();
     } catch {
       showToast("Order failed — check backend logs");
@@ -105,12 +109,14 @@ function TradeModal({ symbol, price, side, confidence, onClose, showToast }: Tra
         onClick={e => e.stopPropagation()}
       >
         <div style={{ fontFamily: "var(--mono)", fontWeight: 600, fontSize: 16, marginBottom: 4 }}>
-          {isBuy ? "📈" : "📉"} Paper {side.toUpperCase()} — {symbol}
+          {isBuy ? "📈" : "📉"} {mode.label} {side.toUpperCase()} — {symbol}
         </div>
         <div style={{ fontSize: 12, color: "var(--text3)", marginBottom: 16 }}>
           {useBracket
-            ? "Places a bracket order (with stop-loss + take-profit) on Alpaca paper trading."
-            : "Places a market order on Alpaca paper trading. No real money involved."}
+            ? `Places a bracket order (with stop-loss + take-profit) on Alpaca ${mode.isLive ? "live trading — real money" : "paper trading"}.`
+            : mode.isLive
+              ? "Places a market order on Alpaca live trading — real money."
+              : "Places a market order on Alpaca paper trading. No real money involved."}
         </div>
 
         {/* Auto-size info panel */}
@@ -173,6 +179,8 @@ function TradeModal({ symbol, price, side, confidence, onClose, showToast }: Tra
           <span>Est. total: <strong style={{ color: "var(--text)" }}>${total.toFixed(2)}</strong></span>
         </div>
 
+        {gate.notice}
+
         <div style={{ display: "flex", gap: 8 }}>
           <button className="btn btn-ghost" onClick={onClose} style={{ flex: 1 }} disabled={loading}>
             Cancel
@@ -181,9 +189,9 @@ function TradeModal({ symbol, price, side, confidence, onClose, showToast }: Tra
             className={`btn ${isBuy ? "btn-primary" : ""}`}
             style={{ flex: 1, background: !isBuy ? "var(--red)" : undefined }}
             onClick={submit}
-            disabled={loading}
+            disabled={loading || !gate.allowed}
           >
-            {loading ? "Placing…" : `${isBuy ? "Buy" : "Sell"} (Paper)`}
+            {loading ? "Placing…" : `${isBuy ? "Buy" : "Sell"} (${mode.label})`}
           </button>
         </div>
       </div>
@@ -202,6 +210,7 @@ interface DiscoveryResult {
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export default function DiscoverPage() {
+  const mode = useTradingMode();
   const [result, setResult]   = useState<DiscoveryResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded]   = useState(false);
@@ -460,7 +469,7 @@ export default function DiscoverPage() {
                         style={{ marginTop: 8, fontSize: 11, padding: "5px 10px", display: "block", width: "100%" }}
                         onClick={() => setTradeModal({ symbol: pick.symbol, price: pick.price || 0, side: "buy", confidence: pick.confidence })}
                       >
-                        Buy (Paper)
+                        Buy ({mode.label})
                       </button>
                     </div>
                   </div>

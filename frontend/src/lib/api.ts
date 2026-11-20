@@ -34,7 +34,7 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   return res.json();
 }
 
-export interface HealthResponse { status: string; timestamp: string; alpaca_mode: string; }
+export interface HealthResponse { status: string; timestamp: string; alpaca_mode: string; environment: string; live_trading_enabled: boolean; }
 export interface WatchlistItem { id: string; symbol: string; notes: string | null; added_at: string; }
 export interface HalalScreenResult { symbol: string; zoya_status: string; final_status: string; sector: string; debt_ratio: number | null; interest_income_pct: number | null; haram_revenue_pct: number | null; ratio_pass: boolean | null; notes: string; from_cache: boolean; }
 export interface Signal { id: string; symbol: string; type: string; confidence: number | null; reasoning: string; price_at: number | null; triggered_at: string; acted_on: boolean; }
