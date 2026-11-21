@@ -423,15 +423,26 @@ export default function DiscoverPage() {
     }
   };
 
+  // The page filters (sector, price, move, volume, search) narrow the picks
+  // too, judged on today's scan data where there is a row for the stock.
+  const scanRows = useMemo(() => new Map((scan?.rows ?? []).map(r => [r.symbol, r])), [scan]);
+  const picksMatchingFilters = useMemo(() => (ai?.top_picks ?? []).filter(p => {
+    const row = scanRows.get(p.symbol);
+    return passesMarketFilters(row ?? {
+      symbol: p.symbol, sector: p.sector ?? "", industry: "", price: p.price, change_pct: p.change_pct,
+      volume: 0, volume_ratio: null, momentum: p.momentum ?? 0, halal_status: "compliant", halal_notes: "",
+    }, filters);
+  }), [ai, scanRows, filters]);
+
   const picks = useMemo(() => {
-    const list = (ai?.top_picks ?? []).filter(p =>
+    const list = picksMatchingFilters.filter(p =>
       (pickSignal === "all" || p.signal === pickSignal) && (p.confidence ?? 0) * 100 >= minConfidence);
     if (pickSort === "rank") return list;
     return [...list].sort((a, b) =>
       pickSort === "symbol" ? a.symbol.localeCompare(b.symbol)
         : pickSort === "price" ? a.price - b.price
           : (b[pickSort] ?? 0) - (a[pickSort] ?? 0));
-  }, [ai, pickSort, pickSignal, minConfidence]);
+  }, [picksMatchingFilters, pickSort, pickSignal, minConfidence]);
 
   const filtersActive = JSON.stringify(filters) !== JSON.stringify(DEFAULT_FILTERS);
 
@@ -526,7 +537,7 @@ export default function DiscoverPage() {
 
       {/* Tabs */}
       <div style={{ display: "flex", gap: 4, marginBottom: 16, borderBottom: "1px solid var(--border)" }}>
-        {([["scan", `Market scan (${rows.length})`], ["picks", `AI picks${ai ? ` (${ai.top_picks.length})` : ""}`]] as const).map(([key, label]) => (
+        {([["scan", `Market scan (${rows.length})`], ["picks", `AI picks${ai ? ` (${picks.length})` : ""}`]] as const).map(([key, label]) => (
           <button key={key} onClick={() => setTab(key)}
             style={{
               background: "none", border: "none", cursor: "pointer", padding: "8px 14px",
@@ -661,11 +672,14 @@ export default function DiscoverPage() {
               </select>
             </div>
 
-            {picks.length === 0 ? (
-              <div className="card" style={{ textAlign: "center", padding: 32 }}>
-                <p style={{ color: "var(--text3)", fontFamily: "var(--mono)", fontSize: 13 }}>No picks match.</p>
-              </div>
-            ) : (
+            {picks.length < ai.top_picks.length && (
+              <p style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--text3)", marginBottom: 12 }}>
+                Showing {picks.length} of {ai.top_picks.length} picks: the rest don&apos;t match your filters.
+                {picks.length === 0 && " Run AI picks again to analyse stocks that do."}
+              </p>
+            )}
+
+            {picks.length > 0 && (
               <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 {picks.map(pick => (
                   <PickCard key={pick.symbol} pick={pick} rank={ai.top_picks.indexOf(pick) + 1}

@@ -23,18 +23,13 @@ its Alpaca keys are saved.
 ## 3. Bring over your history (optional)
 
 Your signals, performance tracking, reports, trades and watchlist live in
-Railway's **staging** Postgres. Copy them into the Paper profile once, with the
-app quit:
+Railway's **staging** Postgres. In Railway, open that Postgres service →
+**Connect** → **Public Network** and copy the connection URL. Then in tradIm,
+open **Settings → Import history from Railway**, choose the **Paper** profile,
+paste the URL and click **Import**.
 
-```bash
-osascript -e 'quit app "tradIm"'
-cd backend
-SOURCE_DATABASE_URL=$(railway variables -s Postgres -e staging --kv | grep '^DATABASE_PUBLIC_URL=' | cut -d= -f2-) \
-  ../desktop/build/pyenv/bin/python tools/import_postgres.py \
-  ~/Library/Containers/com.imtiyaz.tradim/Data/Library/Application\ Support/tradIm/paper/tradim.db
-```
-
-It only reads from Railway, and refuses to overwrite a profile that already has data.
+It only reads from Railway, keeps anything already in the profile, and adds
+nothing if you run it again. The URL isn't saved.
 
 ## 4. Shut down Railway
 

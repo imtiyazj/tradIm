@@ -7,3 +7,5 @@ anthropic==0.40.0
 httpx==0.28.0
 requests==2.32.3
 apscheduler==3.10.4
+# History import from the old Railway Postgres (Settings → Import History).
+psycopg2-binary==2.9.10

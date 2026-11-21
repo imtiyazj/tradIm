@@ -291,6 +291,45 @@ final class AppModel: ObservableObject {
         status[profile] = next
     }
 
+    /// Merges history from the old Railway Postgres into `profile`'s database.
+    /// Returns rows added per table. The URL is only passed through, never stored.
+    func importHistory(from sourceURL: String, into profile: Profile) async throws -> [String: Int] {
+        guard backendStates[profile] == .running else {
+            throw ImportError(message: "The \(profile.title.lowercased()) backend isn't running.")
+        }
+        let backend = backend(profile)
+        var request = URLRequest(url: backend.baseURL.appending(path: "api/import/postgres"), timeoutInterval: 300)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(backend.token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["source_url": sourceURL])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if (response as? HTTPURLResponse)?.statusCode == 200 {
+            refresh(profile)
+            return try JSONDecoder().decode(ImportResult.self, from: data).added
+        }
+        throw ImportError(message: Self.errorDetail(data) ?? "Import failed.")
+    }
+
+    /// FastAPI errors: {"detail": "..."} or, for validation, {"detail": [{"msg": "..."}]}.
+    private static func errorDetail(_ data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let detail = json["detail"] as? String { return detail }
+        if let first = (json["detail"] as? [[String: Any]])?.first, let msg = first["msg"] as? String {
+            return msg.replacingOccurrences(of: "Value error, ", with: "")
+        }
+        return nil
+    }
+
+    struct ImportError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private struct ImportResult: Decodable {
+        let added: [String: Int]
+    }
+
     private func fetch<T: Decodable>(_ backend: Backend, path: String) async throws -> T {
         var request = URLRequest(url: backend.baseURL.appending(path: path), timeoutInterval: 15)
         request.setValue("Bearer \(backend.token)", forHTTPHeaderField: "Authorization")

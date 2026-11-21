@@ -22,6 +22,7 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            ImportSection()
         }
         .formStyle(.grouped)
         .frame(width: 540)
@@ -122,5 +123,64 @@ private struct KeysForm: View {
             get: { values[account, default: ""] },
             set: { values[account] = $0; saved = false }
         )
+    }
+}
+
+
+/// Merges signals, performance tracking, reports, trades and watchlist from
+/// the old Railway Postgres into a profile. Runs inside that profile's
+/// backend, so it can write to the app's sandboxed data.
+private struct ImportSection: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var profile: Profile = .paper
+    @State private var sourceURL = ""
+    @State private var importing = false
+    @State private var result: String?
+    @State private var failed = false
+
+    var body: some View {
+        Section {
+            Picker("Into profile", selection: $profile) {
+                ForEach(model.configuredProfiles) { Text($0.title).tag($0) }
+            }
+            SecureField("Postgres URL", text: $sourceURL, prompt: Text("postgresql://postgres:…@….proxy.rlwy.net:…/railway"))
+            HStack {
+                if importing { ProgressView().controlSize(.small) }
+                if let result {
+                    Text(result)
+                        .font(.caption)
+                        .foregroundStyle(failed ? .red : .secondary)
+                        .textSelection(.enabled)
+                }
+                Spacer()
+                Button("Import", action: runImport)
+                    .disabled(importing || sourceURL.isEmpty || !model.configuredProfiles.contains(profile))
+            }
+        } header: {
+            Text("Import history from Railway")
+        } footer: {
+            Text("In Railway, open the Postgres service of the environment to copy (your history is in staging) → Connect → Public Network, and copy the connection URL. Existing data is kept; running it again adds nothing. The URL isn't saved.")
+        }
+    }
+
+    private func runImport() {
+        importing = true
+        result = nil
+        let url = sourceURL
+        Task {
+            do {
+                let added = try await model.importHistory(from: url, into: profile)
+                let total = added.values.reduce(0, +)
+                let parts = added.filter { $0.value > 0 }.sorted { $0.key < $1.key }
+                    .map { "\($0.value) \($0.key.replacingOccurrences(of: "_", with: " "))" }
+                result = total == 0 ? "Nothing new to import." : "Imported " + parts.joined(separator: ", ") + "."
+                failed = false
+                sourceURL = ""
+            } catch {
+                result = error.localizedDescription
+                failed = true
+            }
+            importing = false
+        }
     }
 }

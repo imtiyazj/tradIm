@@ -473,6 +473,33 @@ def discover_run(body: DiscoverRunRequest, db: Session = Depends(get_db)):
     )
 
 
+# ── History import ───────────────────────────────────────────────────────────
+
+class ImportRequest(BaseModel):
+    source_url: str  # postgresql://user:pass@host:port/db — never logged
+
+    @field_validator("source_url")
+    @classmethod
+    def postgres_only(cls, v: str) -> str:
+        v = v.strip()
+        if not v.startswith(("postgres://", "postgresql://")):
+            raise ValueError("Paste a Postgres connection URL (postgresql://…).")
+        return v
+
+
+@app.post("/api/import/postgres", tags=["system"])
+def import_history(body: ImportRequest):
+    """Merge history from the old Railway Postgres into this profile's database."""
+    import importer
+    try:
+        return {"added": importer.import_database(body.source_url, engine)}
+    except Exception as e:
+        # The message can echo the URL (with its password) — keep it out of the log.
+        logger.error(f"History import failed: {type(e).__name__}")
+        message = str(e).split("\n")[0].replace(body.source_url, "<url>")
+        raise HTTPException(status_code=400, detail=f"Import failed: {message}")
+
+
 # ── Account ───────────────────────────────────────────────────────────────────
 
 @app.get("/api/account", tags=["trading"])
