@@ -624,7 +624,10 @@ export default function DiscoverPage() {
             <div className="card" style={{ marginBottom: 16 }}>
               <div className="card-header">
                 <span className="card-title">Market overview</span>
-                <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--text3)" }}>
+                <span
+                  style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--text3)" }}
+                  title={ai.timings ? Object.entries(ai.timings).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}s`).join("\n") : undefined}
+                >
                   {timeAgo(ai.run_at)}{ai.timings?.total != null && ` · took ${Math.round(ai.timings.total)}s`}
                 </span>
               </div>
