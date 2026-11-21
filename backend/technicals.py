@@ -8,6 +8,7 @@ morning_job fast and avoid rate-limiting Alpaca.
 import os
 import time
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import httpx
@@ -32,29 +33,46 @@ _CACHE_TTL_SECONDS = 60 * 60   # 1 hour
 
 # ── Bar fetcher ───────────────────────────────────────────────────────────────
 
-def _fetch_bars(symbol: str, days: int = 60) -> list[dict]:
+# MACD needs 35 closes; 120 calendar days gives ~80 trading days.
+_HISTORY_DAYS = 120
+
+
+def _fetch_bars_batch(symbols: list[str]) -> dict[str, list[dict]]:
     """
-    Fetch daily bars from Alpaca market data.
-    Returns list of bar dicts (oldest first per Alpaca default).
-    Empty list on any failure.
+    Daily bars for many symbols in as few requests as possible (Alpaca's
+    multi-symbol endpoint, paged). `start` is required: without it Alpaca
+    returns only today's bar, which is never enough for RSI/MACD.
+    Returns {symbol: bars oldest-first}; symbols that failed are missing.
     """
     if not (ALPACA_KEY and ALPACA_SECRET):
-        logger.warning(f"Alpaca credentials missing — cannot fetch bars for {symbol}")
-        return []
-    try:
-        resp = httpx.get(
-            f"{ALPACA_DATA_URL}/v2/stocks/{symbol}/bars",
-            params={"timeframe": "1Day", "limit": days, "feed": "iex"},
-            headers=_ALPACA_HEADERS(),
-            timeout=15,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        bars = data.get("bars") or []
-        return bars
-    except Exception as e:
-        logger.warning(f"Alpaca bars fetch failed for {symbol}: {e}")
-        return []
+        logger.warning("Alpaca credentials missing — cannot fetch bars")
+        return {}
+    start = (datetime.now(timezone.utc) - timedelta(days=_HISTORY_DAYS)).strftime("%Y-%m-%dT00:00:00Z")
+    bars: dict[str, list[dict]] = {}
+    for i in range(0, len(symbols), 100):
+        params = {
+            "symbols":   ",".join(symbols[i:i + 100]),
+            "timeframe": "1Day",
+            "start":     start,
+            "limit":     10000,
+            "feed":      "iex",
+            "adjustment": "split",
+        }
+        try:
+            while True:
+                resp = httpx.get(f"{ALPACA_DATA_URL}/v2/stocks/bars", params=params,
+                                 headers=_ALPACA_HEADERS(), timeout=20)
+                resp.raise_for_status()
+                data = resp.json()
+                for sym, sym_bars in (data.get("bars") or {}).items():
+                    bars.setdefault(sym, []).extend(sym_bars)
+                token = data.get("next_page_token")
+                if not token:
+                    break
+                params["page_token"] = token
+        except Exception as e:
+            logger.warning(f"Alpaca bars fetch failed for {symbols[i:i + 100]}: {e}")
+    return bars
 
 
 # ── Pure-Python indicator math ────────────────────────────────────────────────
@@ -161,22 +179,10 @@ def calculate_macd(closes: list[float]) -> dict:
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
-def get_indicators(symbol: str) -> dict:
-    """
-    Fetch + compute RSI and MACD for a symbol. Returns combined verdict.
-    Empty dict on failure. 1-hour cache.
-    """
-    now = time.time()
-    cached = _CACHE.get(symbol)
-    if cached and (now - cached[0]) < _CACHE_TTL_SECONDS:
-        return cached[1]
-
-    bars = _fetch_bars(symbol, days=60)
-    if not bars:
-        return {}
-
-    closes = [float(b.get("c", 0)) for b in bars if b.get("c") is not None]
-    if len(closes) < 30:
+def _indicators_from_bars(bars: list[dict]) -> dict:
+    """RSI + MACD + combined verdict from daily bars. Empty dict if too few."""
+    closes = [float(b["c"]) for b in bars if b.get("c") is not None]
+    if len(closes) < 35:
         return {}
 
     rsi  = calculate_rsi(closes)
@@ -201,7 +207,7 @@ def get_indicators(symbol: str) -> dict:
     else:
         verdict = "neutral"
 
-    indicators = {
+    return {
         "rsi":               rsi,
         "rsi_signal":        rsi_signal,
         "macd":              macd["macd"],
@@ -211,20 +217,38 @@ def get_indicators(symbol: str) -> dict:
         "verdict":           verdict,
     }
 
-    _CACHE[symbol] = (now, indicators)
-    return indicators
+
+def get_indicators(symbol: str) -> dict:
+    """RSI and MACD for one symbol. Empty dict on failure. 1-hour cache."""
+    return get_indicators_batch([symbol]).get(symbol, {})
 
 
 def get_indicators_batch(symbols: list[str]) -> dict[str, dict]:
     """
-    Batch-fetch indicators. Per-symbol failures are logged but never raise.
+    Indicators for many symbols: cached ones from memory, the rest with one
+    batched bars request. Symbols without enough history are left out.
     """
+    now = time.time()
     results: dict[str, dict] = {}
+    missing = []
     for sym in symbols:
-        try:
-            data = get_indicators(sym)
-            if data:
-                results[sym] = data
-        except Exception as e:
-            logger.warning(f"Indicator fetch failed for {sym}: {e}")
+        cached = _CACHE.get(sym)
+        if cached and (now - cached[0]) < _CACHE_TTL_SECONDS:
+            if cached[1]:
+                results[sym] = cached[1]
+        else:
+            missing.append(sym)
+
+    if missing:
+        bars = _fetch_bars_batch(missing)
+        for sym in missing:
+            try:
+                indicators = _indicators_from_bars(bars.get(sym, []))
+            except Exception as e:
+                logger.warning(f"Indicator calculation failed for {sym}: {e}")
+                continue
+            if sym in bars:
+                _CACHE[sym] = (now, indicators)
+            if indicators:
+                results[sym] = indicators
     return results

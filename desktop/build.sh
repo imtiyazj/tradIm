@@ -16,6 +16,13 @@ xcodebuild -project TradIm.xcodeproj -scheme TradIm -configuration Release \
 APP=build/Build/Products/Release/tradIm.app
 [[ -d $APP ]] || { echo "xcodebuild failed"; exit 1; }
 
+# Sign with the Apple Development identity when there is one: its signature
+# stays the same across rebuilds, so macOS doesn't re-ask for Keychain access.
+# Falls back to ad hoc (a Keychain prompt per item after every rebuild).
+IDENTITY=$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')
+IDENTITY=${IDENTITY:--}
+echo "Signing with: $IDENTITY"
+
 # Bundle the payload, then sign inside-out: every Mach-O in the backend
 # (sandbox-inherit entitlements), then the app itself.
 RES=$APP/Contents/Resources
@@ -23,11 +30,11 @@ rm -rf $RES/backend $RES/web
 cp -R build/payload/backend build/payload/web $RES/
 find $RES/backend -type f | while read -r f; do
   if file -b "$f" | grep -q "Mach-O"; then
-    codesign --force --sign - "$f" 2>/dev/null
+    codesign --force --sign "$IDENTITY" "$f" 2>/dev/null
   fi
 done
-codesign --force --sign - --entitlements TradIm/Backend.entitlements $RES/backend/tradim-backend
-codesign --force --sign - --options runtime --entitlements TradIm/TradIm.entitlements $APP
+codesign --force --sign "$IDENTITY" --entitlements TradIm/Backend.entitlements $RES/backend/tradim-backend
+codesign --force --sign "$IDENTITY" --options runtime --entitlements TradIm/TradIm.entitlements $APP
 codesign --verify --strict $APP
 
 if [[ " $* " != *" --no-install "* ]]; then

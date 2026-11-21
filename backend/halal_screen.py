@@ -4,20 +4,22 @@ halal_screen.py — Two-layer Shariah compliance screening.
 Layer 1: Zoya API    — sector hard block (pass / fail / doubtful)
 Layer 2: Finnhub API — financial ratio verification via Claude
 
-Result is cached in PostgreSQL for 7 days to minimise API calls.
+Results are cached in the database for about a week to minimise API calls.
 """
 
 import os
+import random
 import time
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import httpx
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from db.models import HalalStatus, HalalScreenResult, get_engine
 import claude as claude_module
+import ratelimit
 
 logger = logging.getLogger(__name__)
 
@@ -37,13 +39,11 @@ CACHE_DAYS = 7  # default fallback
 
 def _zoya_screen(symbol: str) -> dict:
     """
-    Call Zoya GraphQL API and return compliance info including financial ratios.
+    Call Zoya's GraphQL API for the compliance status.
 
-    Requests the full compliance breakdown so we can use Zoya's own ratio data
-    instead of relying on Finnhub for Layer 2 checks.
+    Zoya's BasicComplianceReport has no ratio fields (asking for debtRatio etc.
+    fails validation), so ratios come from Layer 2.
     """
-    # Request all available ratio fields. Zoya returns null for fields it doesn't
-    # have data on — handled gracefully below.
     query = """
     query GetCompliance($symbol: String!) {
       basicCompliance {
@@ -52,15 +52,6 @@ def _zoya_screen(symbol: str) -> dict:
           name
           exchange
           status
-          debtRatio
-          interestBearingSecuritiesRatio
-          cashAndInterestBearingSecuritiesRatio
-          revenueBreakdown {
-            halalRevenue
-            haramRevenue
-            doubtfulRevenue
-            notApplicableRevenue
-          }
         }
       }
     }
@@ -98,10 +89,9 @@ def _zoya_screen(symbol: str) -> dict:
             resp.raise_for_status()
             data = resp.json()
 
-            # GraphQL field errors (e.g. unknown fields on basic plan) — fall back to minimal query
             if data.get("errors"):
-                logger.warning(f"Zoya GraphQL errors for {symbol}: {data['errors']} — retrying with basic query")
-                return _zoya_screen_basic(symbol)
+                logger.warning(f"Zoya GraphQL errors for {symbol}: {data['errors']}")
+                return {"status": HalalStatus.UNKNOWN, "sector": "", "ratios": {}, "raw": data}
 
             # Navigate basicCompliance.report path
             report = (
@@ -129,22 +119,10 @@ def _zoya_screen(symbol: str) -> dict:
             }
             status = status_map.get(raw_status, HalalStatus.UNKNOWN)
 
-            # Extract ratio fields Zoya provides directly
-            revenue = report.get("revenueBreakdown") or {}
-            ratios = {
-                "debt_ratio":           report.get("debtRatio"),
-                "interest_bearing_pct": report.get("interestBearingSecuritiesRatio"),
-                "cash_interest_pct":    report.get("cashAndInterestBearingSecuritiesRatio"),
-                "haram_revenue_pct":    revenue.get("haramRevenue"),
-                "halal_revenue_pct":    revenue.get("halalRevenue"),
-            }
-            ratios = {k: v for k, v in ratios.items() if v is not None}
-            logger.info(f"Zoya ratios for {symbol}: {ratios}")
-
             return {
                 "status":  status,
                 "sector":  report.get("exchange", ""),
-                "ratios":  ratios,
+                "ratios":  {},
                 "raw":     report,
             }
 
@@ -181,63 +159,13 @@ def _zoya_unavailable_fallback(symbol: str) -> dict:
     }
 
 
-def _zoya_screen_basic(symbol: str) -> dict:
-    """Fallback minimal Zoya query — used when the extended query fails (e.g. plan limits)."""
-    query = """
-    query GetCompliance($symbol: String!) {
-      basicCompliance {
-        report(symbol: $symbol) {
-          symbol
-          name
-          exchange
-          status
-        }
-      }
-    }
-    """
-    try:
-        with httpx.Client(timeout=15) as client:
-            resp = client.post(
-                ZOYA_BASE_URL,
-                json={"query": query, "variables": {"symbol": symbol}},
-                headers={"Authorization": ZOYA_API_KEY, "Content-Type": "application/json"},
-            )
-        resp.raise_for_status()
-        data = resp.json()
-        report = data.get("data", {}).get("basicCompliance", {}).get("report", {})
-        if not report:
-            return {"status": HalalStatus.UNKNOWN, "sector": "", "ratios": {}, "raw": data}
-        raw_status = report.get("status", "unknown").upper()
-        status_map = {
-            "COMPLIANT": HalalStatus.COMPLIANT, "HALAL": HalalStatus.COMPLIANT,
-            "NON_COMPLIANT": HalalStatus.NON_COMPLIANT, "NOT_HALAL": HalalStatus.NON_COMPLIANT,
-            "HARAM": HalalStatus.NON_COMPLIANT, "QUESTIONABLE": HalalStatus.DOUBTFUL,
-            "DOUBTFUL": HalalStatus.DOUBTFUL, "UNKNOWN": HalalStatus.UNKNOWN,
-        }
-        return {
-            "status": status_map.get(raw_status, HalalStatus.UNKNOWN),
-            "sector": report.get("exchange", ""),
-            "ratios": {},
-            "raw":    report,
-        }
-    except Exception as e:
-        logger.error(f"Zoya basic fallback failed for {symbol}: {e}")
-        return {"status": HalalStatus.UNKNOWN, "sector": "", "ratios": {}, "raw": {}}
-
-    except httpx.HTTPStatusError as e:
-        logger.error(f"Zoya HTTP error for {symbol}: {e} — {e.response.text[:200]}")
-        return {"status": HalalStatus.UNKNOWN, "sector": "", "raw": {}}
-    except Exception as e:
-        logger.error(f"Unexpected Zoya error for {symbol}: {e}")
-        return {"status": HalalStatus.UNKNOWN, "sector": "", "raw": {}}
-
-
 # ── Layer 2: Finnhub + Claude ratio check ──────────────────────────────────────
 
 def _finnhub_financials(symbol: str) -> dict:
     """
-    Fetch company profile and key financial metrics from Finnhub.
-    Handles redirects and non-JSON responses gracefully.
+    Company profile + current key metrics from Finnhub. Only the latest metric
+    values are kept: `metric=all` also returns years of per-period series,
+    which made the Claude prompt too long for some companies.
     """
     results = {}
     endpoints = {
@@ -253,6 +181,7 @@ def _finnhub_financials(symbol: str) -> dict:
     ) as client:
         for key, path in endpoints.items():
             try:
+                ratelimit.finnhub.wait()
                 resp = client.get(path, headers=headers)
                 resp.raise_for_status()
                 # Guard against empty or non-JSON responses
@@ -269,15 +198,18 @@ def _finnhub_financials(symbol: str) -> dict:
                 logger.warning(f"Finnhub {key} error for {symbol}: {e}")
                 results[key] = {}
 
+    results["metrics"] = (results.get("metrics") or {}).get("metric") or {}
     return results
 
 
-def _ratio_screen(symbol: str, company_name: str) -> dict:
+def _ratio_screen(symbol: str) -> dict:
     """
     Run Layer 2 ratio check using Finnhub data analysed by Claude.
+    Also returns the company's industry (Finnhub) as `industry`.
     """
     financials = _finnhub_financials(symbol)
-    if not financials.get("profile"):
+    profile = financials.get("profile") or {}
+    if not profile:
         logger.warning(f"No Finnhub profile for {symbol} — skipping ratio check")
         return {
             "debt_ratio":          None,
@@ -285,8 +217,11 @@ def _ratio_screen(symbol: str, company_name: str) -> dict:
             "haram_revenue_pct":   None,
             "ratio_pass":          None,
             "notes":               "Finnhub data unavailable — ratio check skipped.",
+            "industry":            "",
         }
-    return claude_module.check_financial_ratios(symbol, company_name, financials)
+    result = claude_module.check_financial_ratios(symbol, profile.get("name", symbol), financials)
+    result["industry"] = profile.get("finnhubIndustry", "")
+    return result
 
 
 # ── Cache helpers ─────────────────────────────────────────────────────────────
@@ -326,7 +261,10 @@ def _save_result(result: dict, db: Session) -> HalalScreenResult:
         ratio_pass          = result.get("ratio_pass"),
         final_status        = result["final_status"],
         notes               = result.get("notes", ""),
-        expires_at          = datetime.now(timezone.utc) + timedelta(days=_cache_ttl(result["final_status"], result.get("zoya_unavailable", False))),
+        # Up to 2 extra days so a batch screened together doesn't expire together.
+        expires_at          = datetime.now(timezone.utc) + timedelta(
+            days=_cache_ttl(result["final_status"], result.get("zoya_unavailable", False)) + random.uniform(0, 2)
+        ),
     )
     db.add(record)
     db.commit()
@@ -383,62 +321,15 @@ def screen_stock(symbol: str, db: Session, force_refresh: bool = False) -> dict:
         _save_result(result, db)
         return result
 
-    # ── Layer 2: Financial ratios ──
-    # Prefer Zoya's own ratio data (already fetched above).
-    # Only call Finnhub+Claude if Zoya didn't return the ratio fields.
-    zoya_ratios = zoya.get("ratios", {})
-
-    if zoya_ratios:
-        # Zoya provided the ratios directly — no Finnhub call needed
-        logger.info(f"Using Zoya-supplied ratios for {symbol}: {zoya_ratios}")
-        debt_ratio          = zoya_ratios.get("debt_ratio")
-        interest_income_pct = zoya_ratios.get("interest_bearing_pct")
-        haram_revenue_pct   = zoya_ratios.get("haram_revenue_pct")
-
-        # Evaluate against AAOIFI thresholds
-        debt_ok     = debt_ratio is None or debt_ratio < 0.33
-        interest_ok = interest_income_pct is None or interest_income_pct < 0.05
-        haram_ok    = haram_revenue_pct is None or haram_revenue_pct < 0.05
-
-        if debt_ratio is not None or haram_revenue_pct is not None:
-            ratio_pass = debt_ok and interest_ok and haram_ok
-        else:
-            ratio_pass = None  # No ratio data from Zoya either
-
-        parts = []
-        if debt_ratio is not None:
-            parts.append(f"Debt {debt_ratio*100:.1f}% ({'✓' if debt_ok else '✗'} <33%)")
-        if interest_income_pct is not None:
-            parts.append(f"Interest income {interest_income_pct*100:.1f}% ({'✓' if interest_ok else '✗'} <5%)")
-        if haram_revenue_pct is not None:
-            parts.append(f"Haram revenue {haram_revenue_pct*100:.1f}% ({'✓' if haram_ok else '✗'} <5%)")
-        if parts:
-            notes = "Zoya ratios: " + " | ".join(parts)
-        elif zoya_unavailable:
-            notes = "Zoya screening service was temporarily unavailable. Ratio data pending — will recheck on next refresh."
-        else:
-            notes = "Zoya verified compliance. Detailed ratio breakdown not provided for this symbol."
-    else:
-        # Zoya didn't return ratios — fall back to Finnhub + Claude
-        logger.info(f"Zoya gave no ratios for {symbol}, falling back to Finnhub")
-        try:
-            profile_resp = httpx.get(
-                f"{FINNHUB_BASE_URL}/stock/profile2",
-                params={"symbol": symbol},
-                headers={"X-Finnhub-Token": FINNHUB_API_KEY},
-                timeout=5,
-                follow_redirects=True,
-            )
-            company_name = profile_resp.json().get("name", symbol) if profile_resp.is_success else symbol
-        except Exception:
-            company_name = symbol
-
-        ratios              = _ratio_screen(symbol, company_name)
-        ratio_pass          = ratios.get("ratio_pass")
-        debt_ratio          = ratios.get("debt_ratio")
-        interest_income_pct = ratios.get("interest_income_pct")
-        haram_revenue_pct   = ratios.get("haram_revenue_pct")
-        notes               = ratios.get("notes", "")
+    # ── Layer 2: Financial ratios (Finnhub + Claude) ──
+    ratios              = _ratio_screen(symbol)
+    ratio_pass          = ratios.get("ratio_pass")
+    debt_ratio          = ratios.get("debt_ratio")
+    interest_income_pct = ratios.get("interest_income_pct")
+    haram_revenue_pct   = ratios.get("haram_revenue_pct")
+    notes               = ratios.get("notes", "")
+    if zoya_unavailable:
+        notes = "Zoya was unavailable — will recheck tomorrow. " + notes
 
     # Decision matrix:
     # - Zoya NON_COMPLIANT                 → NON_COMPLIANT (hard sector block)
@@ -461,7 +352,7 @@ def screen_stock(symbol: str, db: Session, force_refresh: bool = False) -> dict:
         "symbol":              symbol,
         "zoya_status":         zoya_status,
         "final_status":        final_status,
-        "sector":              zoya.get("sector", ""),
+        "sector":              ratios.get("industry") or zoya.get("sector", ""),
         "debt_ratio":          debt_ratio,
         "interest_income_pct": interest_income_pct,
         "haram_revenue_pct":   haram_revenue_pct,
@@ -474,17 +365,47 @@ def screen_stock(symbol: str, db: Session, force_refresh: bool = False) -> dict:
     return result
 
 
-def screen_watchlist(symbols: list[str], db: Session) -> list[dict]:
-    results = []
-    for symbol in symbols:
+_SessionFactory = None
+
+
+def _new_session() -> Session:
+    global _SessionFactory
+    if _SessionFactory is None:
+        _SessionFactory = sessionmaker(bind=get_engine())
+    return _SessionFactory()
+
+
+def cached_statuses(symbols: list[str], db: Session) -> dict[str, HalalScreenResult]:
+    """Latest unexpired screen per symbol, in one query. No API calls."""
+    now = datetime.now(timezone.utc)
+    rows = (
+        db.query(HalalScreenResult)
+        .filter(HalalScreenResult.symbol.in_(symbols), HalalScreenResult.expires_at > now)
+        .order_by(HalalScreenResult.screened_at.asc())
+        .all()
+    )
+    return {r.symbol: r for r in rows}  # later rows overwrite: newest wins
+
+
+def screen_watchlist(symbols: list[str], db: Session, workers: int = 6) -> list[dict]:
+    """
+    Screen many symbols, in input order. Cache hits are answered from `db`;
+    the rest run in parallel, each worker with its own session (sessions
+    aren't thread-safe). Finnhub calls share the process-wide rate limit.
+    """
+    def screen_one(symbol: str) -> dict:
+        session = _new_session()
         try:
-            results.append(screen_stock(symbol, db))
+            return screen_stock(symbol, session)
         except Exception as e:
             logger.error(f"Failed to screen {symbol}: {e}")
-            results.append({
+            return {
                 "symbol":       symbol,
                 "final_status": HalalStatus.UNKNOWN,
                 "notes":        f"Screening error: {str(e)}",
                 "from_cache":   False,
-            })
-    return results
+            }
+        finally:
+            session.close()
+
+    return ratelimit.parallel_map(screen_one, symbols, workers=workers)

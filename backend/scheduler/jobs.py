@@ -28,6 +28,7 @@ from db.models import (
 )
 import claude as claude_module
 import halal_screen as halal_module
+import ratelimit
 
 logging.basicConfig(
     level=logging.INFO,
@@ -125,6 +126,7 @@ def fetch_news(symbols: list[str], limit_per_symbol: int = 5) -> list[dict]:
 
     for symbol in symbols:
         try:
+            ratelimit.finnhub.wait()
             resp = requests.get(
                 f"{FINNHUB_BASE}/company-news",
                 params={"symbol": symbol, "from": month_ago.isoformat(), "to": today.isoformat()},

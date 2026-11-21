@@ -434,42 +434,43 @@ def trigger_morning_job(force: bool = True):
 
 # ── Discovery ─────────────────────────────────────────────────────────────────
 
-# (top_n, min_price) -> (monotonic time, result). One process, so in-memory is enough.
-_discovery_cache: dict = {}
+class DiscoverRunRequest(BaseModel):
+    symbols:               Optional[list[str]] = None  # default: whole universe
+    top_n:                 int  = 10
+    include_doubtful:      bool = False
+    exclude_earnings_days: Optional[int] = None
+
+    @field_validator("top_n")
+    @classmethod
+    def top_n_range(cls, v: int) -> int:
+        return max(1, min(v, 20))
 
 
-@app.get("/api/discover", tags=["discovery"])
-def discover_stocks(
-    top_n:     int  = 10,
-    min_price: float = 10.0,
-    db:        Session = Depends(get_db),
-):
-    """
-    Run the halal stock discovery engine.
-    Scans ~100 pre-screened halal-friendly stocks, ranks by momentum + Claude analysis.
-    Results are cached for 1 hour to avoid excessive API costs.
-    """
-    cache_key = (top_n, min_price)
-    cached = _discovery_cache.get(cache_key)
-    if cached and time.monotonic() - cached[0] < 3600:
-        logger.info("Discovery cache hit")
-        return cached[1]
-
+@app.get("/api/discover/scan", tags=["discovery"])
+def discover_scan(db: Session = Depends(get_db)):
+    """Instant market scan of the halal universe with cached halal statuses."""
     import discovery as discovery_module
-    result = discovery_module.run_discovery(db=db, top_n=top_n, min_price=min_price)
-    _discovery_cache[cache_key] = (time.monotonic(), result)
-    return result
+    return discovery_module.scan(db)
 
 
-@app.post("/api/discover/refresh", tags=["discovery"])
-def refresh_discovery(
-    top_n:     int   = 10,
-    min_price: float = 10.0,
-    db:        Session = Depends(get_db),
-):
-    """Force refresh discovery — bypasses cache."""
+@app.get("/api/discover/latest", tags=["discovery"])
+def discover_latest(db: Session = Depends(get_db)):
+    """The last AI discovery run, or null if there hasn't been one."""
     import discovery as discovery_module
-    return discovery_module.run_discovery(db=db, top_n=top_n, min_price=min_price)
+    return discovery_module.latest_run(db)
+
+
+@app.post("/api/discover/run", tags=["discovery"])
+def discover_run(body: DiscoverRunRequest, db: Session = Depends(get_db)):
+    """Fresh AI discovery over `symbols` (the dashboard's filtered list)."""
+    import discovery as discovery_module
+    return discovery_module.run_discovery(
+        db,
+        symbols=body.symbols,
+        top_n=body.top_n,
+        include_doubtful=body.include_doubtful,
+        exclude_earnings_days=body.exclude_earnings_days,
+    )
 
 
 # ── Account ───────────────────────────────────────────────────────────────────

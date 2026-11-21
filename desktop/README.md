@@ -29,11 +29,12 @@ Requires Xcode, `brew install xcodegen python@3.13`, and Node.
 
 `build-backend.sh` freezes the backend with PyInstaller and exports the
 dashboard into `build/payload/`; `build.sh` builds the Swift app, copies the
-payload into `Contents/Resources/`, and signs everything ad hoc for this Mac.
-The app isn't notarized.
+payload into `Contents/Resources/`, and signs everything with your Apple
+Development identity (ad hoc if there isn't one). The app isn't notarized.
 
-Each rebuild changes the ad-hoc signature, so macOS asks once whether the new
-build may read tradIm's Keychain items. Choose *Always Allow*.
+Keychain items remember the signing identity, so rebuilds don't prompt. With
+ad-hoc signing every rebuild is a new identity, and macOS asks once per item
+whether the new build may read it: choose *Always Allow*.
 
 ## Where things are
 
