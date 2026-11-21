@@ -14,6 +14,24 @@
   --sans: 'IBM Plex Sans', sans-serif;
   --serif: 'IBM Plex Serif', serif;
   --radius: 6px; --radius-lg: 10px;
+  --on-green: #001a12;  /* text on a solid green button */
+  color-scheme: dark;   /* native controls and scrollbars */
+}
+
+/* Light theme. The Mac app's Appearance setting (System / Light / Dark)
+   decides what the web view reports here. */
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f5f5f7; --bg2: #ffffff; --bg3: #efeff3;
+    --border: #e3e3e9; --border2: #d3d3dc;
+    --text: #15151c; --text2: #50506a; --text3: #7a7a8e;
+    --green: #00845f; --green-dim: #00845f16;
+    --red: #d42a3f; --red-dim: #d42a3f12;
+    --amber: #a86400; --amber-dim: #c9800018;
+    --blue: #2259d6; --blue-dim: #2259d612;
+    --on-green: #ffffff;
+    color-scheme: light;
+  }
 }
 
 html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
@@ -33,7 +51,7 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .card-title { font-family: var(--mono); font-size: 11px; font-weight: 500; color: var(--text3); text-transform: uppercase; letter-spacing: 0.08em; }
 
 .btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: var(--radius); font-family: var(--mono); font-size: 12px; font-weight: 500; cursor: pointer; transition: all 0.15s; border: none; outline: none; }
-.btn-primary { background: var(--green); color: #001a12; }
+.btn-primary { background: var(--green); color: var(--on-green); }
 .btn-primary:hover { opacity: 0.88; }
 .btn-ghost { background: transparent; color: var(--text2); border: 1px solid var(--border2); }
 .btn-ghost:hover { border-color: var(--text3); color: var(--text); }

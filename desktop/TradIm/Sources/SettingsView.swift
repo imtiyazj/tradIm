@@ -5,6 +5,15 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section("Appearance") {
+                Picker("Theme", selection: $model.appearance) {
+                    ForEach(Appearance.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text("System follows your Mac's light or dark mode. The dashboard switches with it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             KeysForm()
             Section("Window") {
                 Toggle("Keep window on top of other apps", isOn: $model.floatOnTop)

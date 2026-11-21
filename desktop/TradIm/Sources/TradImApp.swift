@@ -52,6 +52,10 @@ struct TradImCommands: Commands {
                 .keyboardShortcut("t", modifiers: [.command, .option])
         }
         CommandGroup(after: .toolbar) {
+            Picker("Appearance", selection: $model.appearance) {
+                ForEach(Appearance.allCases) { Text($0.title).tag($0) }
+            }
+            Divider()
             Button("Reload") { model.reload() }
                 .keyboardShortcut("r")
             Button("Back") { model.goBack() }

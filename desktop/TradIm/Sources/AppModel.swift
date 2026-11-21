@@ -23,6 +23,23 @@ enum Profile: String, CaseIterable, Identifiable {
     }
 }
 
+/// Light/dark for the whole app. The dashboard follows too: the web view
+/// reports the app's appearance as the page's `prefers-color-scheme`.
+enum Appearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 /// What the backend says about itself (/health) plus the account snapshot.
 /// Mode always comes from the backend, which is what places the orders.
 struct EnvStatus {
@@ -60,6 +77,12 @@ final class AppModel: ObservableObject {
     @Published var floatOnTop: Bool {
         didSet { defaults.set(floatOnTop, forKey: "floatOnTop") }
     }
+    @Published var appearance: Appearance {
+        didSet {
+            defaults.set(appearance.rawValue, forKey: "appearance")
+            applyAppearance()
+        }
+    }
     @Published private(set) var status: [Profile: EnvStatus] = [:]
     @Published private(set) var backendStates: [Profile: BackendState] = [:]
     @Published private(set) var loadErrors: [Profile: String] = [:]
@@ -76,6 +99,8 @@ final class AppModel: ObservableObject {
     private init() {
         selected = Profile(rawValue: defaults.string(forKey: "selectedProfile") ?? "") ?? .paper
         floatOnTop = defaults.bool(forKey: "floatOnTop")
+        appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
+        applyAppearance()
         // Keep the scheduler's timers on time while the app is in the
         // background; the Mac can still sleep.
         activity = ProcessInfo.processInfo.beginActivity(
@@ -84,6 +109,10 @@ final class AppModel: ObservableObject {
         )
         reloadConfiguration()
         startPolling()
+    }
+
+    func applyAppearance() {
+        NSApplication.shared.appearance = appearance.nsAppearance
     }
 
     // MARK: Configuration
