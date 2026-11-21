@@ -5,8 +5,7 @@ main.py — FastAPI backend entry point.
 import sys
 import os
 
-# Ensure the app root is always on the Python path
-# This fixes Railway's module resolution regardless of how uvicorn is invoked
+# Ensure the app root is always on the Python path, however uvicorn is invoked
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import logging
@@ -17,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import requests
-from fastapi import FastAPI, Depends, HTTPException, Request, status
+from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator
 from sqlalchemy.orm import Session, sessionmaker
@@ -45,6 +44,11 @@ logger = logging.getLogger(__name__)
 ALPACA_KEY      = os.environ.get("ALPACA_KEY", "")
 ALPACA_SECRET   = os.environ.get("ALPACA_SECRET", "")
 ALPACA_BASE_URL = os.environ.get("ALPACA_BASE_URL", "https://paper-api.alpaca.markets")
+IS_PAPER        = "paper" in ALPACA_BASE_URL
+# Real-money orders are refused unless this is explicitly "true" — pointing
+# ALPACA_BASE_URL at the live API alone only enables viewing the live account.
+LIVE_TRADING_ENABLED = os.environ.get("LIVE_TRADING_ENABLED", "").lower() == "true"
+PROFILE         = os.environ.get("TRADIM_PROFILE", "local")  # set by the Mac app
 
 ALLOWED_ORIGINS = os.environ.get(
     "ALLOWED_ORIGINS",
@@ -72,74 +76,19 @@ def get_db():
 async def lifespan(app: FastAPI):
     logger.info("Starting Halal Trader API...")
     if not auth_module.auth_enabled():
-        logger.critical(
-            "CLERK_ISSUER is not set — API AUTHENTICATION IS DISABLED. "
-            "Anyone who can reach this server can place trades. "
-            "Set CLERK_ISSUER to your Clerk Frontend API URL before deploying."
+        logger.warning(
+            "TRADIM_LOCAL_TOKEN is not set — API auth is off (development). "
+            "The Mac app always sets it."
         )
     create_tables()
+    _ensure_local_user()
     logger.info("Database tables ready.")
 
     # Start the background scheduler (cron jobs)
     from apscheduler.schedulers.background import BackgroundScheduler
-    from apscheduler.triggers.cron import CronTrigger
-    from scheduler.jobs import (
-        morning_job, weekly_refresh_halal_cache,
-        reconcile_trade_fills, signal_performance_job,
-        quarterly_compliance_job, purification_sync_job,
-    )
+    from scheduler.jobs import create_scheduler
 
-    scheduler = BackgroundScheduler(timezone="America/New_York")
-    scheduler.add_job(
-        morning_job,
-        trigger=CronTrigger(day_of_week="mon-fri", hour=8, minute=0, timezone="America/New_York"),
-        id="morning_job",
-        name="Daily morning analysis",
-        max_instances=1,
-        coalesce=True,
-        misfire_grace_time=300,
-    )
-    scheduler.add_job(
-        weekly_refresh_halal_cache,
-        trigger=CronTrigger(day_of_week="sun", hour=6, minute=0, timezone="America/New_York"),
-        id="halal_cache_refresh",
-        name="Weekly halal cache refresh",
-        max_instances=1,
-        coalesce=True,
-    )
-    scheduler.add_job(
-        reconcile_trade_fills,
-        trigger=CronTrigger(day_of_week="mon-fri", hour=16, minute=45, timezone="America/New_York"),
-        id="trade_reconcile",
-        name="Reconcile trade fills",
-        max_instances=1,
-        coalesce=True,
-    )
-    scheduler.add_job(
-        signal_performance_job,
-        trigger=CronTrigger(day_of_week="mon-fri", hour=17, minute=30, timezone="America/New_York"),
-        id="signal_performance",
-        name="Signal forward-return update",
-        max_instances=1,
-        coalesce=True,
-    )
-    # No-op once the quarter is reviewed; days 2–7 are retries.
-    scheduler.add_job(
-        quarterly_compliance_job,
-        trigger=CronTrigger(month="3,6,9,12", day="1-7", hour=7, minute=0, timezone="America/New_York"),
-        id="quarterly_compliance",
-        name="Quarterly compliance review",
-        max_instances=1,
-        coalesce=True,
-    )
-    scheduler.add_job(
-        purification_sync_job,
-        trigger=CronTrigger(day_of_week="sat", hour=7, minute=0, timezone="America/New_York"),
-        id="purification_sync",
-        name="Purification dividend sync",
-        max_instances=1,
-        coalesce=True,
-    )
+    scheduler = create_scheduler(BackgroundScheduler)
     scheduler.start()
     logger.info("Background scheduler started.")
     for job in scheduler.get_jobs():
@@ -164,8 +113,9 @@ app = FastAPI(
 
 # NOTE: middleware order matters — the LAST middleware added runs FIRST.
 # Auth is added before CORS so CORS ends up outermost: preflights and 401s
-# still get proper CORS headers in the browser.
-app.add_middleware(auth_module.ClerkAuthMiddleware)
+# still get proper CORS headers (CORS is only for `npm run dev` on :3000;
+# the Mac app serves the dashboard from this same origin).
+app.add_middleware(auth_module.LocalAuthMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
@@ -177,11 +127,6 @@ app.add_middleware(
 
 
 # ── Pydantic schemas ──────────────────────────────────────────────────────────
-
-class UserSyncRequest(BaseModel):
-    clerk_id: str
-    email: str
-
 
 class WatchlistAddRequest(BaseModel):
     symbol: str
@@ -197,6 +142,8 @@ class HealthResponse(BaseModel):
     status: str
     timestamp: str
     alpaca_mode: str
+    environment: str
+    live_trading_enabled: bool
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────
@@ -206,43 +153,26 @@ def health_check():
     return {
         "status":      "ok",
         "timestamp":   datetime.now(timezone.utc).isoformat(),
-        "alpaca_mode": "paper" if "paper" in ALPACA_BASE_URL else "live",
+        "alpaca_mode": "paper" if IS_PAPER else "live",
+        "environment": PROFILE,
+        "live_trading_enabled": IS_PAPER or LIVE_TRADING_ENABLED,
     }
 
 
-# ── Auth / user sync ─────────────────────────────────────────────────────────
+# ── Local user ───────────────────────────────────────────────────────────────
 
-@app.post("/api/auth/sync", tags=["system"])
-def sync_user(body: UserSyncRequest, request: Request, db: Session = Depends(get_db)):
-    """
-    Called by the frontend after Clerk sign-in to ensure a matching User row
-    exists in the database. Safe to call multiple times (upsert behaviour).
-
-    The clerk_id is bound to the VERIFIED token subject — a client cannot
-    sync as someone else by sending a different id in the body.
-    """
+def _ensure_local_user():
+    """Single local user — rows like trades and watchlist items belong to it."""
     from db.models import User
 
-    claims = getattr(request.state, "clerk", None)
-    if claims is not None and body.clerk_id != claims.get("sub"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="clerk_id does not match the authenticated session.",
-        )
+    db = SessionLocal()
+    try:
+        if not db.query(User).first():
+            db.add(User(email="local@tradim", clerk_id="local"))
+            db.commit()
+    finally:
+        db.close()
 
-    user = db.query(User).filter(User.clerk_id == body.clerk_id).first()
-    created = False
-    if not user:
-        user = User(email=body.email, clerk_id=body.clerk_id)
-        db.add(user)
-        db.commit()
-        db.refresh(user)
-        created = True
-        logger.info(f"Created new user: {body.email}")
-    return {"id": str(user.id), "email": user.email, "created": created}
-
-
-# ── Watchlist ─────────────────────────────────────────────────────────────────
 
 @app.get("/api/watchlist", tags=["watchlist"])
 def get_watchlist(db: Session = Depends(get_db)):
@@ -504,58 +434,70 @@ def trigger_morning_job(force: bool = True):
 
 # ── Discovery ─────────────────────────────────────────────────────────────────
 
-@app.get("/api/discover", tags=["discovery"])
-def discover_stocks(
-    top_n:     int  = 10,
-    min_price: float = 10.0,
-    db:        Session = Depends(get_db),
-):
-    """
-    Run the halal stock discovery engine.
-    Scans ~100 pre-screened halal-friendly stocks, ranks by momentum + Claude analysis.
-    Results are cached for 1 hour to avoid excessive API costs.
-    """
-    import redis as redis_lib
-    import json as json_lib
+class DiscoverRunRequest(BaseModel):
+    symbols:               Optional[list[str]] = None  # default: whole universe
+    top_n:                 int  = 10
+    include_doubtful:      bool = False
+    exclude_earnings_days: Optional[int] = None
 
-    REDIS_URL = os.environ.get("REDIS_URL", "")
-    cache_key = f"discovery:top{top_n}:min{min_price}"
+    @field_validator("top_n")
+    @classmethod
+    def top_n_range(cls, v: int) -> int:
+        return max(1, min(v, 20))
 
-    # Try cache first (1 hour TTL)
-    if REDIS_URL:
-        try:
-            r = redis_lib.from_url(REDIS_URL)
-            cached = r.get(cache_key)
-            if cached:
-                logger.info("Discovery cache hit")
-                return json_lib.loads(cached)
-        except Exception as e:
-            logger.warning(f"Redis cache miss: {e}")
 
-    # Run fresh discovery
+@app.get("/api/discover/scan", tags=["discovery"])
+def discover_scan(db: Session = Depends(get_db)):
+    """Instant market scan of the halal universe with cached halal statuses."""
     import discovery as discovery_module
-    result = discovery_module.run_discovery(db=db, top_n=top_n, min_price=min_price)
-
-    # Cache for 1 hour
-    if REDIS_URL:
-        try:
-            r = redis_lib.from_url(REDIS_URL)
-            r.setex(cache_key, 3600, json_lib.dumps(result, default=str))
-        except Exception as e:
-            logger.warning(f"Redis cache set failed: {e}")
-
-    return result
+    return discovery_module.scan(db)
 
 
-@app.post("/api/discover/refresh", tags=["discovery"])
-def refresh_discovery(
-    top_n:     int   = 10,
-    min_price: float = 10.0,
-    db:        Session = Depends(get_db),
-):
-    """Force refresh discovery — bypasses cache."""
+@app.get("/api/discover/latest", tags=["discovery"])
+def discover_latest(db: Session = Depends(get_db)):
+    """The last AI discovery run, or null if there hasn't been one."""
     import discovery as discovery_module
-    return discovery_module.run_discovery(db=db, top_n=top_n, min_price=min_price)
+    return discovery_module.latest_run(db)
+
+
+@app.post("/api/discover/run", tags=["discovery"])
+def discover_run(body: DiscoverRunRequest, db: Session = Depends(get_db)):
+    """Fresh AI discovery over `symbols` (the dashboard's filtered list)."""
+    import discovery as discovery_module
+    return discovery_module.run_discovery(
+        db,
+        symbols=body.symbols,
+        top_n=body.top_n,
+        include_doubtful=body.include_doubtful,
+        exclude_earnings_days=body.exclude_earnings_days,
+    )
+
+
+# ── History import ───────────────────────────────────────────────────────────
+
+class ImportRequest(BaseModel):
+    source_url: str  # postgresql://user:pass@host:port/db — never logged
+
+    @field_validator("source_url")
+    @classmethod
+    def postgres_only(cls, v: str) -> str:
+        v = v.strip()
+        if not v.startswith(("postgres://", "postgresql://")):
+            raise ValueError("Paste a Postgres connection URL (postgresql://…).")
+        return v
+
+
+@app.post("/api/import/postgres", tags=["system"])
+def import_history(body: ImportRequest):
+    """Merge history from the old Railway Postgres into this profile's database."""
+    import importer
+    try:
+        return {"added": importer.import_database(body.source_url, engine)}
+    except Exception as e:
+        # The message can echo the URL (with its password) — keep it out of the log.
+        logger.error(f"History import failed: {type(e).__name__}")
+        message = str(e).split("\n")[0].replace(body.source_url, "<url>")
+        raise HTTPException(status_code=400, detail=f"Import failed: {message}")
 
 
 # ── Account ───────────────────────────────────────────────────────────────────
@@ -581,7 +523,8 @@ def get_account():
             "cash":            float(acct.get("cash", 0)),
             "buying_power":    float(acct.get("buying_power", 0)),
             "equity":          float(acct.get("equity", 0)),
-            "paper":           "paper" in ALPACA_BASE_URL,
+            "last_equity":     float(acct.get("last_equity", 0)),
+            "paper":           IS_PAPER,
         }
     except requests.HTTPError as e:
         detail = e.response.text if e.response else str(e)
@@ -687,6 +630,12 @@ def place_trade(req: TradeRequest, db: Session = Depends(get_db)):
     """
     if not ALPACA_KEY or not ALPACA_SECRET:
         raise HTTPException(status_code=503, detail="Alpaca credentials not configured")
+    if not IS_PAPER and not LIVE_TRADING_ENABLED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Live trading is disabled. Set LIVE_TRADING_ENABLED=true on the "
+                   "backend to place real-money orders.",
+        )
 
     qty           = req.qty
     current_price = 0.0
@@ -792,7 +741,9 @@ def place_trade(req: TradeRequest, db: Session = Depends(get_db)):
                 "qty":           str(qty),
                 "side":          "buy",
                 "type":          "market",
-                "time_in_force": "day",
+                # The stop-loss / take-profit legs inherit this. "day" would
+                # cancel them at the close, leaving the position unprotected.
+                "time_in_force": "gtc",
                 "order_class":   "bracket",
                 "stop_loss":     {"stop_price": str(sl_price)},
                 "take_profit":   {"limit_price": str(tp_price)},
@@ -1066,3 +1017,13 @@ def _get_default_user_id(db: Session):
             detail="No user found. Please complete onboarding.",
         )
     return user.id
+
+
+# ── Dashboard ─────────────────────────────────────────────────────────────────
+# The Mac app points TRADIM_WEB_DIR at the statically exported frontend. Mounted
+# last so every API route above takes precedence.
+
+WEB_DIR = os.environ.get("TRADIM_WEB_DIR")
+if WEB_DIR:
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="dashboard")

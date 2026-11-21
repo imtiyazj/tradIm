@@ -13,6 +13,8 @@ from typing import Optional
 
 import httpx
 
+import ratelimit
+
 logger = logging.getLogger(__name__)
 
 FINNHUB_API_KEY = os.environ.get("FINNHUB_API_KEY", "")
@@ -42,6 +44,7 @@ def get_next_earnings(symbol: str) -> Optional[dict]:
     to_date  = today + timedelta(days=90)
 
     try:
+        ratelimit.finnhub.wait()
         resp = httpx.get(
             f"{FINNHUB_BASE_URL}/calendar/earnings",
             params={
@@ -103,26 +106,21 @@ def is_imminent(symbol: str, threshold_days: int = 3) -> bool:
 def get_earnings_batch(symbols: list[str]) -> dict[str, dict]:
     """
     Returns {symbol: {"days_until": int|None, "next_date": str|None, "imminent": bool}}.
-    Per-symbol failures logged, batch never crashes.
+    Fetched in parallel (sharing the Finnhub rate limit); per-symbol failures
+    logged, batch never crashes.
     """
-    out: dict[str, dict] = {}
-    for sym in symbols:
+    def one(sym: str) -> dict:
         try:
             info = get_next_earnings(sym)
             if info and info.get("date"):
                 days = days_until_earnings(sym)
-                out[sym] = {
+                return {
                     "days_until": days,
                     "next_date":  info["date"],
                     "imminent":   days is not None and 0 <= days <= 3,
                 }
-            else:
-                out[sym] = {
-                    "days_until": None,
-                    "next_date":  None,
-                    "imminent":   False,
-                }
         except Exception as e:
             logger.warning(f"Earnings fetch failed for {sym}: {e}")
-            out[sym] = {"days_until": None, "next_date": None, "imminent": False}
-    return out
+        return {"days_until": None, "next_date": None, "imminent": False}
+
+    return dict(zip(symbols, ratelimit.parallel_map(one, symbols)))

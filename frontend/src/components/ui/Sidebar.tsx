@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { UserButton } from "@clerk/nextjs";
+import { TradingModeBadge } from "@/lib/tradingMode";
 
 const NAV = [
   { href: "/dashboard",            label: "Overview",   icon: "◈" },
@@ -23,6 +23,7 @@ export default function Sidebar() {
       <div className="nav-logo">
         <div className="nav-logo-text">◆ HALAL TRADER</div>
         <div className="nav-logo-sub">Shariah-compliant research</div>
+        <div style={{ marginTop: 8 }}><TradingModeBadge /></div>
       </div>
 
       {/* Nav */}
@@ -31,7 +32,7 @@ export default function Sidebar() {
         <Link
           key={item.href}
           href={item.href}
-          className={`nav-item ${pathname === item.href ? "active" : ""}`}
+          className={`nav-item ${pathname.replace(/\/$/, "") === item.href ? "active" : ""}`}
         >
           <span style={{ fontFamily: "var(--mono)", fontSize: "14px" }}>
             {item.icon}
@@ -40,24 +41,16 @@ export default function Sidebar() {
         </Link>
       ))}
 
-      {/* Spacer + User */}
+      {/* Spacer + footer */}
       <div style={{ flex: 1 }} />
       <div style={{
         padding: "16px 20px",
         borderTop: "1px solid var(--border)",
-        display: "flex",
-        alignItems: "center",
-        gap: "10px",
+        fontSize: "11px",
+        color: "var(--text3)",
+        fontFamily: "var(--mono)",
       }}>
-        <UserButton
-          appearance={{
-            variables: { colorPrimary: "#00c896" },
-            elements: { avatarBox: { width: 28, height: 28 } },
-          }}
-        />
-        <span style={{ fontSize: "12px", color: "var(--text2)", fontFamily: "var(--mono)" }}>
-          Account
-        </span>
+        Runs on this Mac
       </div>
     </aside>
   );

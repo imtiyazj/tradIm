@@ -1,12 +1,14 @@
 # tradIm — Halal Trader
 
-AI-powered Shariah-compliant stock research and paper-trading app.
-FastAPI backend + Next.js dashboard, deployed on Railway.
+AI-powered Shariah-compliant stock research and trading, as a self-contained
+Mac app. Nothing runs in the cloud: the backend, scheduler, database and
+dashboard all live inside `tradIm.app`, and API keys stay in the macOS Keychain.
 
 - **Screening**: Zoya (AAOIFI) + financial-ratio fallback via Finnhub/Claude
 - **Signals**: Claude morning analysis (news + RSI/MACD + earnings calendar)
-- **Trading**: Alpaca (paper by default) with confidence-based position sizing
-  and bracket orders; buys are halal-gated at the API level
+- **Trading**: Alpaca with confidence-based position sizing and bracket orders
+  (stop-loss/take-profit held at Alpaca, good-till-cancelled); buys are
+  halal-gated at the API level
 - **Feedback loop**: nightly forward-return tracking per signal vs SPUS benchmark
   (`/dashboard/performance`)
 - **Compliance review**: quarterly forced re-screen of every holding with a
@@ -16,46 +18,66 @@ FastAPI backend + Next.js dashboard, deployed on Railway.
   (dividend × haram-revenue share; 5% ceiling when the share is unknown),
   with donated/outstanding tracking
 
-## Backend environment variables
+## How it fits together
 
-| Variable | Required | Purpose |
+```
+tradIm.app (SwiftUI)
+├── Keychain ── keys ──▶ backend process (one per profile: Paper, Live)
+│                         FastAPI + APScheduler + SQLite, on 127.0.0.1 only
+│                         ├── /api/*  needs the per-launch token
+│                         └── /       the dashboard (static Next.js export)
+└── WKWebView ── token ──▶ dashboard
+```
+
+- `desktop/`: the Mac app and build scripts. See [desktop/README.md](desktop/README.md).
+- `backend/`: Python API, jobs and the `serve.py` entry point the app runs.
+- `frontend/`: the dashboard, exported as static files (`output: "export"`).
+- Moving off Railway and going live: [docs/GOING-LIVE.md](docs/GOING-LIVE.md).
+
+## Keys
+
+Entered in the app (Settings → Keys) and stored in the Keychain. The app passes
+them to the backend process as environment variables:
+
+| Key | Profile | Purpose |
 |---|---|---|
-| `DATABASE_URL` | yes | Postgres connection string |
-| `CLERK_ISSUER` | **yes in prod** | Clerk Frontend API URL (e.g. `https://your-app.clerk.accounts.dev`). **If unset, API auth is DISABLED** — dev only; the server logs a CRITICAL warning |
-| `ANTHROPIC_API_KEY` | yes | Claude analysis |
-| `ALPACA_KEY` / `ALPACA_SECRET` | yes | Trading + market data |
-| `ALPACA_BASE_URL` | no | Defaults to paper (`https://paper-api.alpaca.markets`) |
-| `ZOYA_API_KEY` | yes | Shariah screening |
-| `FINNHUB_API_KEY` | yes | News + ratio fallback |
-| `ALLOWED_ORIGINS` | prod | Comma-separated CORS origins (frontend URL) |
-| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | no | Alerts |
-| `REDIS_URL` | no | Discovery result cache |
+| Alpaca key ID + secret | one pair per profile | Trading + market data. Paper and live keys differ |
+| `ANTHROPIC_API_KEY` | shared | Claude analysis |
+| `ZOYA_API_KEY` | shared | Shariah screening |
+| `FINNHUB_API_KEY` | shared | News + ratio fallback |
+| `POLYGON_API_KEY` | shared, optional | Discovery price data |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | shared, optional | Alerts, prefixed `[PAPER]` / `[LIVE]` |
 
-## Frontend environment variables
-
-| Variable | Purpose |
-|---|---|
-| `NEXT_PUBLIC_API_URL` | Backend URL |
-| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` / `CLERK_SECRET_KEY` | Clerk auth |
+The app also sets `DATABASE_URL`, `ALPACA_BASE_URL`, `TRADIM_PROFILE`,
+`TRADIM_PORT`, `TRADIM_LOCAL_TOKEN`, `TRADIM_WEB_DIR`, and `LIVE_TRADING_ENABLED`
+(only when *Allow real-money orders* is on for the live profile; without it a
+live backend refuses orders with 403).
 
 ## Scheduled jobs (ET, weekdays unless noted)
 
-| Time | Job |
-|---|---|
-| 08:00 | Morning analysis — screen, analyse, signal, alert |
-| 16:45 | Reconcile trade fills (fixes price=0 rows from unfilled orders) |
-| 17:30 | Signal forward-return update (1w/1m/3m vs SPUS) |
-| Sun 06:00 | Halal cache refresh |
-| Sat 07:00 | Purification sync — new Alpaca dividends into the ledger |
-| 07:00, 1st–7th of Mar/Jun/Sep/Dec | Quarterly compliance review (runs once per quarter; later days are retries) |
+Jobs run inside each profile's backend while the Mac is awake. One the Mac
+slept through runs when it wakes, if still within its grace period.
 
-## Local development
+| Time | Job | Late-run grace |
+|---|---|---|
+| 08:00 | Morning analysis — screen, analyse, signal, alert | 6 h |
+| 16:45 | Reconcile trade fills (fixes price=0 rows from unfilled orders) | 16 h |
+| 17:30 | Signal forward-return update (1w/1m/3m vs SPUS) | 16 h |
+| Sun 06:00 | Halal cache refresh | 3 days |
+| Sat 07:00 | Purification sync — new Alpaca dividends into the ledger | 3 days |
+| 07:00, 1st–7th of Mar/Jun/Sep/Dec | Quarterly compliance review (once per quarter; later days are retries) | 1 day |
+
+## Development
 
 ```bash
-# backend
-cd backend && pip install -r requirements.txt
-uvicorn main:app --reload            # needs DATABASE_URL etc. in env
+# backend (Python 3.13: brew install python@3.13)
+cd backend && python3.13 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest tests/
+DATABASE_URL=sqlite:///dev.db .venv/bin/uvicorn main:app --reload   # no token: auth off
 
-# frontend
+# frontend, against that backend
 cd frontend && npm install && npm run dev
+
+# the Mac app (freezes the backend, exports the dashboard, builds, installs)
+./desktop/build.sh
 ```

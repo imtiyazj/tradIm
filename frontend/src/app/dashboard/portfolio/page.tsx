@@ -1,11 +1,13 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api, PortfolioResponse } from "@/lib/api";
+import { useTradingMode } from "@/lib/tradingMode";
 
 export default function PortfolioPage() {
   const [portfolio, setPortfolio] = useState<PortfolioResponse|null>(null);
   const [loading, setLoading]     = useState(true);
   const [error, setError]         = useState("");
+  const mode = useTradingMode();
 
   useEffect(() => { api.portfolio.get().then(setPortfolio).catch(e=>setError(e.message)).finally(()=>setLoading(false)); }, []);
 
@@ -17,9 +19,9 @@ export default function PortfolioPage() {
       <div className="page-header" style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start" }}>
         <div>
           <h1 className="page-title">Portfolio</h1>
-          <p className="page-sub">Live Alpaca positions · {portfolio?.alpaca_mode==="paper"?"Paper trading":"Live trading"}</p>
+          <p className="page-sub">Live Alpaca positions{mode.loaded && ` · ${mode.isLive?"Live trading":"Paper trading"}`}</p>
         </div>
-        {portfolio?.alpaca_mode==="paper" && <span className="badge badge-amber">Paper trading</span>}
+        {mode.loaded && !mode.isLive && <span className="badge badge-amber">Paper trading</span>}
       </div>
       {portfolio && (
         <div className="grid-3" style={{ marginBottom:24 }}>

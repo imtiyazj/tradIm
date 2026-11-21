@@ -99,6 +99,16 @@ class Trade(Base):
         return f"<Trade {self.side} {self.quantity} {self.symbol} @ {self.price}>"
 
 
+class DiscoveryRun(Base):
+    """Each AI discovery run, so the Discover tab can show the last one instantly."""
+    __tablename__ = "discovery_runs"
+
+    id      = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_at  = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    request = Column(Text, nullable=False)   # JSON: what was asked (symbols, options)
+    result  = Column(Text, nullable=False)   # JSON: the response returned to the dashboard
+
+
 class HalalScreenResult(Base):
     """Cache of Zoya + financial ratio screening results per ticker."""
     __tablename__ = "halal_screen_results"
@@ -329,6 +339,25 @@ class PurificationEntry(Base):
 # ── Database engine helpers ───────────────────────────────────────────────────
 
 def get_engine():
+    if DATABASE_URL.startswith("sqlite"):
+        # The API's request threads and the scheduler's threads share one file:
+        # WAL lets reads continue during a write, and the timeout makes a
+        # second writer wait instead of failing with "database is locked".
+        engine = create_engine(
+            DATABASE_URL,
+            connect_args={"check_same_thread": False, "timeout": 30},
+            echo=False,
+        )
+
+        @event.listens_for(engine, "connect")
+        def _sqlite_pragmas(dbapi_conn, _record):
+            cursor = dbapi_conn.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        return engine
+
     return create_engine(
         DATABASE_URL,
         pool_size=5,

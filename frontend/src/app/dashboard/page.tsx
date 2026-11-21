@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api, Signal, DailyReport, PortfolioResponse } from "@/lib/api";
+import { useTradingMode } from "@/lib/tradingMode";
 
 function StatCard({ label, value, sub, color }: { label:string; value:string|number; sub?:string; color?:string }) {
   return (
@@ -21,17 +22,19 @@ export default function DashboardPage() {
   const [signals, setSignals]     = useState<Signal[]>([]);
   const [report, setReport]       = useState<DailyReport|null>(null);
   const [portfolio, setPortfolio] = useState<PortfolioResponse|null>(null);
-  const [mode, setMode]           = useState("");
   const [loading, setLoading]     = useState(true);
   const [running, setRunning]     = useState(false);
   const [toast, setToast]         = useState("");
 
+  const mode = useTradingMode();
+
+  // Loaded independently: an Alpaca outage shouldn't hide signals and reports.
   useEffect(() => {
-    Promise.all([api.signals.list(1), api.reports.list(1), api.portfolio.get(), api.health()])
-      .then(([sigs, reports, port, health]) => {
-        setSignals(sigs.slice(0,5)); setReport(reports[0]||null);
-        setPortfolio(port); setMode(health.alpaca_mode);
-      }).catch(console.error).finally(() => setLoading(false));
+    Promise.allSettled([
+      api.signals.list(1).then(sigs => setSignals(sigs.slice(0,5))),
+      api.reports.list(1).then(reports => setReport(reports[0]||null)),
+      api.portfolio.get().then(setPortfolio),
+    ]).finally(() => setLoading(false));
   }, []);
 
   const showToast = (msg:string) => { setToast(msg); setTimeout(()=>setToast(""),3500); };
@@ -63,9 +66,11 @@ export default function DashboardPage() {
           <p className="page-sub">
             {new Date().toLocaleDateString("en-US",{ weekday:"long", year:"numeric", month:"long", day:"numeric" })}
             {" · "}
-            <span style={{ color: mode==="paper"?"var(--amber)":"var(--green)" }}>
-              {mode==="paper"?"● Paper trading":"● Live trading"}
-            </span>
+            {mode.loaded && (
+              <span style={{ color: mode.isLive?"var(--red)":"var(--amber)" }}>
+                {mode.isLive?"● Live trading":"● Paper trading"}
+              </span>
+            )}
           </p>
         </div>
         <button className="btn btn-ghost" onClick={triggerJob} disabled={running}>
@@ -123,7 +128,7 @@ export default function DashboardPage() {
           <div className="card">
             <div className="card-header">
               <span className="card-title">Alpaca status</span>
-              <span className={`badge ${mode==="paper"?"badge-amber":"badge-green"}`}>{mode}</span>
+              {mode.loaded && <span className={`badge ${mode.isLive?"badge-red":"badge-amber"}`}>{mode.isLive?"live":"paper"}</span>}
             </div>
             {(portfolio?.positions||[]).length===0 ? (
               <p style={{ color:"var(--text3)", fontSize:12, fontFamily:"var(--mono)" }}>No open positions</p>
